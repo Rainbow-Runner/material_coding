@@ -16,13 +16,13 @@ print(f"Category ID: {cat_id}")
 # Preview
 preview_data = {
     "category_id": cat_id,
-    "attributes": [
-        {"attr_key": "法兰类型", "attr_value": "对焊法兰"},
-        {"attr_key": "公称通径(DN)", "attr_value": "40"},
-        {"attr_key": "压力等级", "attr_value": "25"},
-        {"attr_key": "密封面", "attr_value": "突面"},
-        {"attr_key": "材料", "attr_value": "A350 LF2 CL.1"},
-    ]
+    "attributes": {
+        "flange_type": "对焊法兰",
+        "dn": "40",
+        "pressure": "25",
+        "seal_face": "突面",
+        "material": "A350 LF2 CL.1",
+    }
 }
 r = requests.post(f"{BASE}/items/preview-code", headers=headers, json=preview_data)
 print(f"Preview Code: {r.json().get('item_code', 'ERROR')}")
@@ -31,13 +31,13 @@ print(f"Preview Code: {r.json().get('item_code', 'ERROR')}")
 r = requests.post(f"{BASE}/items", headers=headers, json={
     "category_id": cat_id,
     "description": "法兰WN25-150 RF Sch160 ASME B16.5 A350 LF2 CL.1",
-    "attributes": [
-        {"attr_key": "法兰类型", "attr_value": "对焊法兰"},
-        {"attr_key": "公称通径(DN)", "attr_value": "40"},
-        {"attr_key": "压力等级", "attr_value": "25"},
-        {"attr_key": "密封面", "attr_value": "突面"},
-        {"attr_key": "材料", "attr_value": "A350 LF2 CL.1"},
-    ]
+    "attributes": {
+        "flange_type": "对焊法兰",
+        "dn": "40",
+        "pressure": "25",
+        "seal_face": "突面",
+        "material": "A350 LF2 CL.1",
+    }
 })
 item = r.json()
 print(f"Created: {item['item_code']} (ID: {item['id']}, Status: {item['status']})")

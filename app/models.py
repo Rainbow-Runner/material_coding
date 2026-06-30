@@ -2,6 +2,7 @@ import datetime
 from sqlalchemy import (
     Column, Integer, String, Text, Boolean, DateTime, ForeignKey, UniqueConstraint, Index
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
 from app.database import Base
 
@@ -67,6 +68,7 @@ class CodingRule(Base):
     category_id = Column(Integer, ForeignKey("item_categories.id"), unique=True, nullable=False)
     rule_name = Column(String(100), nullable=False)
     active = Column(Boolean, default=True)
+    desc_separator = Column(String(10), default="")
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
     category = relationship("ItemCategory", back_populates="coding_rule")
@@ -99,6 +101,11 @@ class CodingRuleSegment(Base):
     auto_scope = Column(String(50))                              # 作用域：如 category / global
     next_number = Column(Integer, default=1)
 
+    # description config
+    desc_seq = Column(Integer, nullable=True)                    # null = 不参与描述
+    desc_prefix = Column(String(50), default="")
+    desc_suffix = Column(String(50), default="")
+
     rule = relationship("CodingRule", back_populates="segments")
 
 
@@ -122,6 +129,7 @@ class CodingLookupRow(Base):
     table_id = Column(Integer, ForeignKey("coding_lookup_tables.id", ondelete="CASCADE"), nullable=False)
     code_value = Column(String(50), nullable=False)                # "WN"
     display_value = Column(String(200), nullable=False)            # "对焊法兰"
+    description_value = Column(String(200), nullable=True)         # "法兰WN" (描述中使用的文本)
     is_default = Column(Boolean, default=False)
 
     table = relationship("CodingLookupTable", back_populates="rows")
@@ -139,28 +147,12 @@ class Item(Base):
     status = Column(String(30), default="draft", index=True)       # 工作流状态
     created_by = Column(Integer, ForeignKey("users.id"), nullable=False)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    attributes = Column(JSONB, default=dict, nullable=False)
 
     category = relationship("ItemCategory", lazy="selectin")
     creator = relationship("User", lazy="selectin")
-    attributes = relationship("ItemAttribute", back_populates="item",
-                              cascade="all, delete-orphan", lazy="selectin")
     history = relationship("ItemHistory", back_populates="item",
                            order_by="ItemHistory.created_at", lazy="selectin")
-
-
-class ItemAttribute(Base):
-    __tablename__ = "item_attributes"
-
-    id = Column(Integer, primary_key=True)
-    item_id = Column(Integer, ForeignKey("items.id", ondelete="CASCADE"), nullable=False)
-    attr_key = Column(String(50), nullable=False)
-    attr_value = Column(Text)
-    updated_by = Column(Integer, ForeignKey("users.id"), nullable=False)
-    updated_at = Column(DateTime, default=datetime.datetime.utcnow)
-
-    item = relationship("Item", back_populates="attributes")
-
-    __table_args__ = (UniqueConstraint("item_id", "attr_key"),)
 
 
 # ─── 字段权限（哪个角色可写哪些属性） ──────────────────────────────

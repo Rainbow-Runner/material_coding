@@ -12,6 +12,50 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(na
 logger = logging.getLogger(__name__)
 
 
+def run_migration():
+    """迁移: 加描述配置列 + 清理旧 EAV 表 (幂等)"""
+    from sqlalchemy import text
+    db = SessionLocal()
+    try:
+        # 描述配置列 (先做, 独立于旧 EAV)
+        db.execute(text("ALTER TABLE coding_rules ADD COLUMN IF NOT EXISTS desc_separator VARCHAR(10) NOT NULL DEFAULT ''"))
+        db.execute(text("ALTER TABLE coding_rule_segments ADD COLUMN IF NOT EXISTS desc_seq INTEGER"))
+        db.execute(text("ALTER TABLE coding_rule_segments ADD COLUMN IF NOT EXISTS desc_prefix VARCHAR(50) NOT NULL DEFAULT ''"))
+        db.execute(text("ALTER TABLE coding_rule_segments ADD COLUMN IF NOT EXISTS desc_suffix VARCHAR(50) NOT NULL DEFAULT ''"))
+        db.execute(text("ALTER TABLE coding_lookup_rows ADD COLUMN IF NOT EXISTS description_value VARCHAR(200)"))
+        db.execute(text("UPDATE coding_rules SET desc_separator = '' WHERE desc_separator IS NULL"))
+        db.execute(text("UPDATE coding_rule_segments SET desc_seq = seq WHERE desc_seq IS NULL"))
+        db.execute(text("UPDATE coding_rule_segments SET desc_prefix = '' WHERE desc_prefix IS NULL"))
+        db.execute(text("UPDATE coding_rule_segments SET desc_suffix = '' WHERE desc_suffix IS NULL"))
+        db.execute(text("UPDATE coding_lookup_rows SET description_value = display_value WHERE description_value IS NULL"))
+        db.commit()
+        logger.info("数据库迁移完成: 新增描述配置列")
+    except Exception as e:
+        db.rollback()
+        logger.error("描述列迁移失败: %s", e)
+
+    # 旧 EAV 兼容 (幂等, 独立 try)
+    try:
+        db.execute(text("ALTER TABLE items ADD COLUMN IF NOT EXISTS attributes JSONB NOT NULL DEFAULT '{}'::jsonb"))
+        db.execute(text("""
+            UPDATE items i
+            SET attributes = (
+                SELECT COALESCE(jsonb_object_agg(ia.attr_key, ia.attr_value), '{}'::jsonb)
+                FROM item_attributes ia
+                WHERE ia.item_id = i.id
+            )
+            WHERE EXISTS (SELECT 1 FROM item_attributes WHERE item_id = i.id)
+        """))
+        db.execute(text("DROP TABLE IF EXISTS item_attributes CASCADE"))
+        db.commit()
+        logger.info("数据库迁移完成: item_attributes → items.attributes (JSONB)")
+    except Exception as e:
+        db.rollback()
+        logger.error("EAV 迁移忽略: %s", e)
+    finally:
+        db.close()
+
+
 def seed_demo_data():
     """初始化演示数据"""
     from app.models import (
@@ -92,8 +136,8 @@ def seed_demo_data():
         tbl_flange = CodingLookupTable(table_name="flange_type", label="法兰类型")
         db.add(tbl_flange)
         db.flush()
-        for cv, dv in [("WN", "对焊法兰"), ("SW", "承插焊法兰"), ("TH", "螺纹法兰"), ("SO", "平焊法兰")]:
-            db.add(CodingLookupRow(table_id=tbl_flange.id, code_value=cv, display_value=dv))
+        for cv, dv, descv in [("WN", "对焊法兰", "法兰对焊"), ("SW", "承插焊法兰", None), ("TH", "螺纹法兰", None), ("SO", "平焊法兰", None)]:
+            db.add(CodingLookupRow(table_id=tbl_flange.id, code_value=cv, display_value=dv, description_value=descv))
 
         tbl_seal = CodingLookupTable(table_name="seal_face", label="密封面")
         db.add(tbl_seal)
@@ -108,18 +152,18 @@ def seed_demo_data():
             db.add(CodingLookupRow(table_id=tbl_material.id, code_value=cv, display_value=dv))
 
         # ── 编码规则 ──
-        rule = CodingRule(category_id=cat.id, rule_name="法兰编码规则")
+        rule = CodingRule(category_id=cat.id, rule_name="法兰编码规则", desc_separator=" ")
         db.add(rule)
         db.flush()
 
         segments_data = [
-            dict(seq=1, stype="fixed",   label="固定大类码",    fixed="GF",  field=None, lookup=None,   maxlen=0, pad="0", pos="Left", scope="category"),
-            dict(seq=2, stype="lookup",  label="法兰类型",      fixed=None,  field="法兰类型", lookup="flange_type", maxlen=0, pad="0", pos="Left", scope="category"),
-            dict(seq=3, stype="field",   label="公称通径(DN)",  fixed=None,  field="公称通径(DN)", lookup=None, maxlen=3, pad="0", pos="Left", scope="category"),
-            dict(seq=4, stype="field",   label="压力等级",      fixed=None,  field="压力等级", lookup=None, maxlen=0, pad="0", pos="Left", scope="category"),
-            dict(seq=5, stype="lookup",  label="密封面",        fixed=None,  field="密封面", lookup="seal_face", maxlen=0, pad="0", pos="Left", scope="category"),
-            dict(seq=6, stype="lookup",  label="材料",          fixed=None,  field="材料", lookup="material", maxlen=0, pad="0", pos="Left", scope="category"),
-            dict(seq=7, stype="autonum", label="流水号",        fixed=None,  field=None, lookup=None,   maxlen=2, pad="0", pos="Left", scope="category"),
+            dict(seq=1, stype="fixed",   label="固定大类码",    fixed="GF",  field=None, lookup=None,   maxlen=0, pad="0", pos="Left", scope="category", desc_seq=3, desc_prefix="", desc_suffix=""),
+            dict(seq=2, stype="lookup",  label="法兰类型",      fixed=None,  field="flange_type", lookup="flange_type", maxlen=0, pad="0", pos="Left", scope="category", desc_seq=1, desc_prefix="", desc_suffix=""),
+            dict(seq=3, stype="field",   label="公称通径(DN)",  fixed=None,  field="dn", lookup=None, maxlen=3, pad="0", pos="Left", scope="category", desc_seq=2, desc_prefix="DN", desc_suffix=""),
+            dict(seq=4, stype="field",   label="压力等级",      fixed=None,  field="pressure", lookup=None, maxlen=0, pad="0", pos="Left", scope="category", desc_seq=4, desc_prefix="PN", desc_suffix=""),
+            dict(seq=5, stype="lookup",  label="密封面",        fixed=None,  field="seal_face", lookup="seal_face", maxlen=0, pad="0", pos="Left", scope="category", desc_seq=5, desc_prefix="", desc_suffix=""),
+            dict(seq=6, stype="lookup",  label="材料",          fixed=None,  field="material", lookup="material", maxlen=0, pad="0", pos="Left", scope="category", desc_seq=6, desc_prefix="", desc_suffix=""),
+            dict(seq=7, stype="autonum", label="流水号",        fixed=None,  field=None, lookup=None,   maxlen=2, pad="0", pos="Left", scope="category", desc_seq=None, desc_prefix="", desc_suffix=""),
         ]
         for s in segments_data:
             db.add(CodingRuleSegment(
@@ -129,15 +173,16 @@ def seed_demo_data():
                 max_length=s["maxlen"], pad_char=s["pad"],
                 pad_position=s["pos"], auto_scope=s["scope"],
                 next_number=1,
+                desc_seq=s["desc_seq"], desc_prefix=s["desc_prefix"], desc_suffix=s["desc_suffix"],
             ))
 
         # ── 字段权限：哪个角色可编辑哪些属性 ──
         fp_data = [
-            ("法兰类型",    "engineering"),
-            ("公称通径(DN)", "engineering"),
-            ("压力等级",     "engineering"),
-            ("密封面",      "qc"),
-            ("材料",        "purchase"),
+            ("flange_type", "engineering"),
+            ("dn", "engineering"),
+            ("pressure", "engineering"),
+            ("seal_face", "qc"),
+            ("material", "purchase"),
         ]
         for attr_key, rname in fp_data:
             db.add(FieldPermission(
@@ -180,6 +225,7 @@ def seed_demo_data():
 async def lifespan(app: FastAPI):
     logger.info("正在初始化数据库...")
     init_db()
+    run_migration()
     seed_demo_data()
     logger.info("应用启动完成")
     yield

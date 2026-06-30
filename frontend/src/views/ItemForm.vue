@@ -16,7 +16,7 @@
         <div class="form-row">
           <div class="form-group">
             <label>物料大类</label>
-            <select v-model="form.category_id" class="form-control" :disabled="editing" @change="onCategoryChange">
+            <select v-model="form.category_id" class="form-control" :disabled="editing" @change="onCategoryChange(true)">
               <option value="">请选择物料大类</option>
               <option v-for="c in categories" :key="c.id" :value="c.id">{{ c.code }} - {{ c.name }}</option>
             </select>
@@ -74,6 +74,24 @@
         </div>
       </div>
 
+      <div class="card" style="margin-bottom:16px" v-if="previewCode">
+        <div class="card-header"><h3>自动生成的描述</h3></div>
+        <div class="card-body">
+          <div style="padding:8px 12px;background:var(--gray-50);border-radius:var(--radius);font-size:13px;font-family:monospace;color:#16a085;margin-bottom:8px">
+            {{ previewDescription }}
+          </div>
+          <div class="form-group">
+            <label>物料描述 (可手动编辑覆盖)</label>
+            <textarea v-model="form.description" class="form-control" placeholder="自动生成后可按需修改..." rows="2"></textarea>
+          </div>
+          <div v-if="editing">
+            <button class="btn btn-sm btn-secondary" @click="regenerateDescription" :disabled="regenerating">
+              {{ regenerating ? '重新生成中...' : '🔄 重新生成描述' }}
+            </button>
+          </div>
+        </div>
+      </div>
+
       <div class="flex gap-2" style="justify-content:flex-end">
         <button class="btn btn-secondary" @click="$router.push('/items')">取消</button>
         <button class="btn btn-primary" @click="saveItem" :disabled="saving">
@@ -100,8 +118,10 @@ const categories = ref([])
 const codingRule = ref(null)
 const lookups = ref({})
 const previewCode = ref('')
+const previewDescription = ref('')
 const error = ref('')
 const saving = ref(false)
+const regenerating = ref(false)
 
 const form = reactive({
   category_id: '',
@@ -172,20 +192,19 @@ function segmentPreview(seg) {
 async function previewCodeAction() {
   if (!form.category_id) return
   try {
-    const attrs = Object.entries(form.attributes).map(([k, v]) => ({ attr_key: k, attr_value: v || '' }))
-    const res = await api.post('/items/preview-code', { category_id: form.category_id, attributes: attrs })
+    const res = await api.post('/items/preview-code', { category_id: form.category_id, attributes: form.attributes })
     previewCode.value = res.data.item_code
-  } catch { previewCode.value = '' }
+    previewDescription.value = res.data.description || ''
+  } catch { previewCode.value = ''; previewDescription.value = '' }
 }
 
-async function onCategoryChange() {
-  form.attributes = {}
+async function onCategoryChange(resetAttrs = true) {
+  if (resetAttrs) form.attributes = {}
   previewCode.value = ''
   if (!form.category_id) { codingRule.value = null; return }
-  const [ruleRes, catRes, lookRes] = await Promise.all([
+  const [ruleRes, lookRes] = await Promise.all([
     api.get(`/coding-rules/by-category/${form.category_id}`).catch(() => null),
     api.get('/lookups'),
-    null
   ])
   codingRule.value = ruleRes?.data || null
   const allLookups = {}
@@ -198,9 +217,10 @@ async function onCategoryChange() {
 
 async function saveItem() {
   saving.value = true; error.value = ''
-  const attrs = Object.entries(form.attributes)
-    .filter(([, v]) => v)
-    .map(([k, v]) => ({ attr_key: k, attr_value: v }))
+  const attrs = {}
+  for (const [k, v] of Object.entries(form.attributes)) {
+    if (v) attrs[k] = v
+  }
 
   try {
     if (editing.value) {
@@ -220,6 +240,16 @@ async function saveItem() {
   } finally { saving.value = false }
 }
 
+async function regenerateDescription() {
+  regenerating.value = true
+  try {
+    const res = await api.post(`/items/${route.params.id}/regenerate-description`)
+    form.description = res.data.description
+  } catch (e) {
+    error.value = e.response?.data?.detail || '重新生成描述失败'
+  } finally { regenerating.value = false }
+}
+
 onMounted(async () => {
   categories.value = (await api.get('/categories')).data
   if (route.params.id) {
@@ -228,10 +258,8 @@ onMounted(async () => {
     item.value = res.data
     form.category_id = item.value.category_id
     form.description = item.value.description || ''
-    for (const a of item.value.attributes) {
-      form.attributes[a.attr_key] = a.attr_value || ''
-    }
-    await onCategoryChange()
+    form.attributes = { ...(item.value.attributes || {}) }
+    await onCategoryChange(false)
   }
 })
 </script>

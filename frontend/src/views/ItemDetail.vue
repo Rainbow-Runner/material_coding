@@ -8,6 +8,7 @@
       <div class="flex gap-2 items-center">
         <StatusBadge :status="item.status" />
         <router-link :to="`/items/${item.id}/edit`" class="btn btn-sm btn-secondary" v-if="item.editable_attrs?.length">编辑属性</router-link>
+        <button class="btn btn-sm btn-secondary" @click="regenerateDesc" :disabled="regenerating" v-if="item.editable_attrs?.length">{{ regenerating ? '...' : '🔄 刷新描述' }}</button>
       </div>
     </div>
 
@@ -30,11 +31,11 @@
       <div class="card" style="margin-bottom:16px">
         <div class="card-header"><h3>属性信息</h3></div>
         <div class="card-body">
-          <div v-if="!item.attributes?.length" class="text-muted" style="font-size:13px">暂无属性数据</div>
+          <div v-if="!Object.keys(item.attributes || {}).length" class="text-muted" style="font-size:13px">暂无属性数据</div>
           <div v-else class="detail-grid">
-            <div class="detail-item" v-for="attr in item.attributes" :key="attr.attr_key">
-              <div class="label">{{ attr.attr_key }}</div>
-              <div class="value">{{ attr.attr_value || '-' }}</div>
+            <div class="detail-item" v-for="(val, key) in item.attributes" :key="key">
+              <div class="label">{{ key }}</div>
+              <div class="value">{{ val || '-' }}</div>
             </div>
           </div>
         </div>
@@ -89,6 +90,7 @@ const auth = useAuthStore()
 const loading = ref(true)
 const item = ref({})
 const availableActions = ref([])
+const regenerating = ref(false)
 
 const statusLabels = {
   draft: '草稿', engineering_done: '工程部完成', qc_done: '质检部完成',
@@ -114,6 +116,16 @@ async function doTransition(act) {
     await api.post(`/items/${route.params.id}/transition`, { comment: `${auth.displayName} 确认` })
     fetchItem()
   } catch (e) { alert(e.response?.data?.detail || '操作失败') }
+}
+
+async function regenerateDesc() {
+  regenerating.value = true
+  try {
+    const res = await api.post(`/items/${route.params.id}/regenerate-description`)
+    item.value.description = res.data.description
+  } catch (e) {
+    alert(e.response?.data?.detail || '重新生成描述失败')
+  } finally { regenerating.value = false }
 }
 
 onMounted(fetchItem)

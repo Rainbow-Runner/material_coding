@@ -6,21 +6,22 @@ from app.models import (
     User, UserRoleAssignment, Role,
     ItemCategory, CodingRule, CodingRuleSegment,
     CodingLookupTable, CodingLookupRow,
-    Item, ItemAttribute, FieldPermission,
+    Item, FieldPermission,
     WorkflowTransition, ItemHistory,
 )
 from app.schemas import (
     UserCreate, UserResponse, RoleResponse,
     ItemCategoryCreate, ItemCategoryResponse,
     CodingRuleCreate, CodingRuleResponse, SegmentResponse,
-    LookupTableCreate, LookupTableResponse, LookupRowCreate, LookupRowResponse,
+    LookupTableCreate, LookupTableUpdate, LookupTableResponse,
+    LookupRowCreate, LookupRowUpdate, LookupRowResponse,
     ItemCreate, ItemResponse, ItemPreviewRequest,
-    AttributeInput, ItemAttributeResponse, ItemHistoryResponse,
+    ItemHistoryResponse,
     TransitionCreate, TransitionResponse, TransitionAction,
     FieldPermissionCreate, FieldPermissionResponse,
 )
 from app.auth import hash_password, get_current_user, get_user_roles, get_user_role_ids
-from app.coding_engine import generate_item_code, preview_item_code
+from app.coding_engine import generate_item_code, preview_item_code, generate_description, preview_description
 from app.email_service import notify_task_assignment
 
 router = APIRouter()
@@ -41,13 +42,7 @@ def _item_to_response(item: Item, db: Session, user: Optional[User] = None) -> I
         created_by=item.created_by,
         creator_name=item.creator.display_name if item.creator else None,
         created_at=item.created_at,
-        attributes=[
-            ItemAttributeResponse(
-                attr_key=a.attr_key, attr_value=a.attr_value,
-                updated_by=a.updated_by, updated_at=a.updated_at,
-            )
-            for a in item.attributes
-        ],
+        attributes=item.attributes or {},
         editable_attrs=editable_attrs,
         history=[
             ItemHistoryResponse(
@@ -219,6 +214,7 @@ def list_rules(db: Session = Depends(get_db)):
         segs = db.query(CodingRuleSegment).filter(CodingRuleSegment.rule_id == r.id).order_by(CodingRuleSegment.seq).all()
         result.append(CodingRuleResponse(
             id=r.id, category_id=r.category_id, rule_name=r.rule_name, active=r.active,
+            desc_separator=r.desc_separator or "",
             segments=[SegmentResponse.model_validate(s.__dict__) for s in segs],
         ))
     return result
@@ -232,6 +228,7 @@ def get_rule_by_category(category_id: int, db: Session = Depends(get_db)):
     segs = db.query(CodingRuleSegment).filter(CodingRuleSegment.rule_id == rule.id).order_by(CodingRuleSegment.seq).all()
     return CodingRuleResponse(
         id=rule.id, category_id=rule.category_id, rule_name=rule.rule_name, active=rule.active,
+        desc_separator=rule.desc_separator or "",
         segments=[SegmentResponse.model_validate(s.__dict__) for s in segs],
     )
 
@@ -242,6 +239,7 @@ def update_rule(rule_id: int, req: CodingRuleCreate, db: Session = Depends(get_d
     if not rule:
         raise HTTPException(status_code=404, detail="规则不存在")
     rule.rule_name = req.rule_name
+    rule.desc_separator = req.desc_separator or ""
     # 删除旧段
     db.query(CodingRuleSegment).filter(CodingRuleSegment.rule_id == rule.id).delete()
     for s in req.segments:
@@ -251,6 +249,7 @@ def update_rule(rule_id: int, req: CodingRuleCreate, db: Session = Depends(get_d
     segs = db.query(CodingRuleSegment).filter(CodingRuleSegment.rule_id == rule.id).order_by(CodingRuleSegment.seq).all()
     return CodingRuleResponse(
         id=rule.id, category_id=rule.category_id, rule_name=rule.rule_name, active=rule.active,
+        desc_separator=rule.desc_separator or "",
         segments=[SegmentResponse.model_validate(s.__dict__) for s in segs],
     )
 
@@ -259,7 +258,7 @@ def update_rule(rule_id: int, req: CodingRuleCreate, db: Session = Depends(get_d
 def create_rule(req: CodingRuleCreate, db: Session = Depends(get_db)):
     if db.query(CodingRule).filter(CodingRule.category_id == req.category_id).first():
         raise HTTPException(status_code=400, detail="该分类已有编码规则")
-    rule = CodingRule(category_id=req.category_id, rule_name=req.rule_name)
+    rule = CodingRule(category_id=req.category_id, rule_name=req.rule_name, desc_separator=req.desc_separator or "")
     db.add(rule)
     db.flush()
     for s in req.segments:
@@ -269,8 +268,19 @@ def create_rule(req: CodingRuleCreate, db: Session = Depends(get_db)):
     segs = db.query(CodingRuleSegment).filter(CodingRuleSegment.rule_id == rule.id).order_by(CodingRuleSegment.seq).all()
     return CodingRuleResponse(
         id=rule.id, category_id=rule.category_id, rule_name=rule.rule_name, active=rule.active,
+        desc_separator=rule.desc_separator or "",
         segments=[SegmentResponse.model_validate(s.__dict__) for s in segs],
     )
+
+
+@rule_router.delete("/{rule_id}")
+def delete_rule(rule_id: int, db: Session = Depends(get_db)):
+    rule = db.query(CodingRule).filter(CodingRule.id == rule_id).first()
+    if not rule:
+        raise HTTPException(status_code=404, detail="规则不存在")
+    db.delete(rule)
+    db.commit()
+    return {"ok": True}
 
 
 # ─── Lookup Tables ──────────────────────────────────────────────────
@@ -305,6 +315,71 @@ def create_lookup(req: LookupTableCreate, db: Session = Depends(get_db)):
     return tbl
 
 
+@lookup_router.put("/{table_id}", response_model=LookupTableResponse)
+def update_lookup(table_id: int, req: LookupTableUpdate, db: Session = Depends(get_db)):
+    tbl = db.query(CodingLookupTable).filter(CodingLookupTable.id == table_id).first()
+    if not tbl:
+        raise HTTPException(status_code=404, detail="映射表不存在")
+    if req.table_name is not None:
+        exists = db.query(CodingLookupTable).filter(
+            CodingLookupTable.table_name == req.table_name,
+            CodingLookupTable.id != table_id,
+        ).first()
+        if exists:
+            raise HTTPException(status_code=400, detail="映射表名已存在")
+        tbl.table_name = req.table_name
+    if req.label is not None:
+        tbl.label = req.label
+    db.commit()
+    db.refresh(tbl)
+    return tbl
+
+
+@lookup_router.delete("/{table_id}")
+def delete_lookup(table_id: int, db: Session = Depends(get_db)):
+    tbl = db.query(CodingLookupTable).filter(CodingLookupTable.id == table_id).first()
+    if not tbl:
+        raise HTTPException(status_code=404, detail="映射表不存在")
+    db.delete(tbl)
+    db.commit()
+    return {"ok": True}
+
+
+@lookup_router.post("/{table_id}/rows", response_model=LookupRowResponse)
+def add_row(table_id: int, req: LookupRowCreate, db: Session = Depends(get_db)):
+    tbl = db.query(CodingLookupTable).filter(CodingLookupTable.id == table_id).first()
+    if not tbl:
+        raise HTTPException(status_code=404, detail="映射表不存在")
+    row = CodingLookupRow(table_id=table_id, **req.model_dump())
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+@lookup_router.put("/rows/{row_id}", response_model=LookupRowResponse)
+def update_row(row_id: int, req: LookupRowUpdate, db: Session = Depends(get_db)):
+    row = db.query(CodingLookupRow).filter(CodingLookupRow.id == row_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="映射行不存在")
+    row.code_value = req.code_value
+    row.display_value = req.display_value
+    row.is_default = req.is_default
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+@lookup_router.delete("/rows/{row_id}")
+def delete_row(row_id: int, db: Session = Depends(get_db)):
+    row = db.query(CodingLookupRow).filter(CodingLookupRow.id == row_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="映射行不存在")
+    db.delete(row)
+    db.commit()
+    return {"ok": True}
+
+
 # ─── Items ──────────────────────────────────────────────────────────
 
 item_router = APIRouter(prefix="/items", tags=["物料"])
@@ -336,11 +411,11 @@ def get_item(item_id: int, user: User = Depends(get_current_user), db: Session =
 
 @item_router.post("/preview-code")
 def preview_item_code_endpoint(req: ItemPreviewRequest, db: Session = Depends(get_db)):
-    """预览编码（不保存，不占用流水号）"""
+    """预览编码和描述（不保存，不占用流水号）"""
     try:
-        attrs = {a.attr_key: a.attr_value for a in req.attributes}
-        code = preview_item_code(req.category_id, attrs, db)
-        return {"item_code": code}
+        code = preview_item_code(req.category_id, req.attributes, db)
+        desc = preview_description(req.category_id, req.attributes, db)
+        return {"item_code": code, "description": desc}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -351,34 +426,36 @@ def create_item(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    attrs = {a.attr_key: a.attr_value for a in req.attributes}
-
     # 生成编码
     try:
-        item_code = generate_item_code(req.category_id, attrs, db)
+        item_code = generate_item_code(req.category_id, req.attributes, db)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+    # 自动生成描述
+    try:
+        auto_desc = generate_description(req.category_id, req.attributes, db)
+    except ValueError:
+        auto_desc = req.description or ""
+
+    # 过滤无权限属性
+    role_ids = get_user_role_ids(user, db)
+    editable = _get_editable_attrs(req.category_id, role_ids, "draft", db)
+    filtered_attrs = {}
+    for k, v in req.attributes.items():
+        if not editable or k in editable:
+            filtered_attrs[k] = v
 
     item = Item(
         item_code=item_code,
         category_id=req.category_id,
-        description=req.description,
+        description=auto_desc,
         status="draft",
         created_by=user.id,
+        attributes=filtered_attrs,
     )
     db.add(item)
     db.flush()
-
-    # 保存属性
-    role_ids = get_user_role_ids(user, db)
-    editable = _get_editable_attrs(req.category_id, role_ids, "draft", db)
-    for a in req.attributes:
-        if editable and a.attr_key not in editable:
-            continue  # 跳过无权限字段
-        db.add(ItemAttribute(
-            item_id=item.id, attr_key=a.attr_key, attr_value=a.attr_value,
-            updated_by=user.id,
-        ))
 
     _record_history(db, item.id, "created", user.id, to_status="draft")
     db.commit()
@@ -389,7 +466,7 @@ def create_item(
 @item_router.put("/{item_id}/attributes", response_model=ItemResponse)
 def update_attributes(
     item_id: int,
-    attributes: list[AttributeInput],
+    attributes: dict[str, str],
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -402,27 +479,40 @@ def update_attributes(
     if not editable:
         raise HTTPException(status_code=403, detail="当前角色在此状态无可编辑字段")
 
-    for attr in attributes:
-        if attr.attr_key not in editable:
+    current = dict(item.attributes or {})
+    changed = False
+    for k, v in attributes.items():
+        if k not in editable:
             continue
-        existing = db.query(ItemAttribute).filter(
-            ItemAttribute.item_id == item.id,
-            ItemAttribute.attr_key == attr.attr_key,
-        ).first()
-        if existing:
-            existing.attr_value = attr.attr_value
-            existing.updated_by = user.id
-            existing.updated_at = __import__("datetime").datetime.utcnow()
-        else:
-            db.add(ItemAttribute(
-                item_id=item.id, attr_key=attr.attr_key, attr_value=attr.attr_value,
-                updated_by=user.id,
-            ))
+        current[k] = v
+        changed = True
         _record_history(db, item.id, "attribute_updated", user.id,
-                        field_key=attr.attr_key, field_value=attr.attr_value)
+                        field_key=k, field_value=v)
+    if changed:
+        item.attributes = current  # force SQLAlchemy to detect change
 
     db.commit()
     db.refresh(item)
+    return _item_to_response(item, db, user)
+
+
+@item_router.post("/{item_id}/regenerate-description", response_model=ItemResponse)
+def regenerate_item_description(
+    item_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    item = db.query(Item).filter(Item.id == item_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="物料不存在")
+    try:
+        desc = generate_description(item.category_id, item.attributes or {}, db)
+        item.description = desc
+        _record_history(db, item.id, "description_regenerated", user.id, field_value=desc)
+        db.commit()
+        db.refresh(item)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     return _item_to_response(item, db, user)
 
 

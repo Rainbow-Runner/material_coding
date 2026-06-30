@@ -1,7 +1,25 @@
 from __future__ import annotations
 import datetime
+import re
 from typing import Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+# Patterns for input validation
+IDENTIFIER_RE = re.compile(r'^[a-zA-Z_][a-zA-Z0-9_]*$')
+CODE_RE = re.compile(r'^[A-Za-z0-9]+$')
+CATEGORY_CODE_RE = re.compile(r'^[A-Z0-9]{1,10}$')
+
+
+def validate_identifier(v):
+    if v is not None and not IDENTIFIER_RE.match(v):
+        raise ValueError('只能包含字母、数字、下划线，且以字母或下划线开头')
+    return v
+
+
+def validate_code_value(v):
+    if v is not None and not CODE_RE.match(v):
+        raise ValueError('只能包含字母和数字')
+    return v
 
 
 # ─── Auth ──────────────────────────────────────────────────────────
@@ -51,11 +69,9 @@ class RoleResponse(BaseModel):
 # ─── Item Category ─────────────────────────────────────────────────
 
 class ItemCategoryCreate(BaseModel):
-    code: str
+    code: str = Field(pattern=r'^[A-Z0-9]{1,10}$')
     name: str
     parent_id: Optional[int] = None
-
-from pydantic import field_validator
 
 class ItemCategoryResponse(BaseModel):
     id: int
@@ -77,15 +93,18 @@ class ItemCategoryResponse(BaseModel):
 
 class SegmentCreate(BaseModel):
     seq: int
-    segment_type: str  # fixed / field / lookup / autonum
+    segment_type: str = Field(pattern=r'^(fixed|field|lookup|autonum)$')
     label: Optional[str] = None
-    fixed_value: Optional[str] = None
-    source_field: Optional[str] = None
+    fixed_value: Optional[str] = Field(default=None, pattern=r'^[A-Za-z0-9]+$')
+    source_field: Optional[str] = Field(default=None, pattern=r'^[a-zA-Z_][a-zA-Z0-9_]*$')
     max_length: Optional[int] = 0
     pad_char: Optional[str] = "0"
     pad_position: Optional[str] = "Left"
-    lookup_table: Optional[str] = None
+    lookup_table: Optional[str] = Field(default=None, pattern=r'^[a-zA-Z_][a-zA-Z0-9_]*$')
     auto_scope: Optional[str] = "category"
+    desc_seq: Optional[int] = None
+    desc_prefix: Optional[str] = ""
+    desc_suffix: Optional[str] = ""
 
 class SegmentResponse(SegmentCreate):
     id: int
@@ -98,6 +117,7 @@ class SegmentResponse(SegmentCreate):
 class CodingRuleCreate(BaseModel):
     category_id: int
     rule_name: str
+    desc_separator: Optional[str] = ""
     segments: list[SegmentCreate]
 
 class CodingRuleResponse(BaseModel):
@@ -105,6 +125,7 @@ class CodingRuleResponse(BaseModel):
     category_id: int
     rule_name: str
     active: bool
+    desc_separator: str = ""
     segments: list[SegmentResponse] = []
 
     class Config:
@@ -114,19 +135,31 @@ class CodingRuleResponse(BaseModel):
 # ─── Lookup Table ──────────────────────────────────────────────────
 
 class LookupRowCreate(BaseModel):
-    code_value: str
+    code_value: str = Field(pattern=r'^[A-Za-z0-9]+$')
     display_value: str
+    description_value: Optional[str] = None
+    is_default: bool = False
+
+class LookupRowUpdate(BaseModel):
+    code_value: str = Field(pattern=r'^[A-Za-z0-9]+$')
+    display_value: str
+    description_value: Optional[str] = None
     is_default: bool = False
 
 class LookupTableCreate(BaseModel):
-    table_name: str
+    table_name: str = Field(pattern=r'^[a-zA-Z_][a-zA-Z0-9_]*$')
     label: str
     rows: list[LookupRowCreate]
+
+class LookupTableUpdate(BaseModel):
+    table_name: Optional[str] = Field(default=None, pattern=r'^[a-zA-Z_][a-zA-Z0-9_]*$')
+    label: Optional[str] = None
 
 class LookupRowResponse(BaseModel):
     id: int
     code_value: str
     display_value: str
+    description_value: Optional[str] = None
     is_default: bool
 
     class Config:
@@ -144,23 +177,10 @@ class LookupTableResponse(BaseModel):
 
 # ─── Item ──────────────────────────────────────────────────────────
 
-class AttributeInput(BaseModel):
-    attr_key: str
-    attr_value: str
-
 class ItemCreate(BaseModel):
     category_id: int
     description: Optional[str] = None
-    attributes: list[AttributeInput] = []
-
-class ItemAttributeResponse(BaseModel):
-    attr_key: str
-    attr_value: Optional[str] = None
-    updated_by: int
-    updated_at: Optional[datetime.datetime] = None
-
-    class Config:
-        from_attributes = True
+    attributes: dict[str, str] = {}
 
 class ItemHistoryResponse(BaseModel):
     id: int
@@ -186,7 +206,7 @@ class ItemResponse(BaseModel):
     created_by: int
     creator_name: Optional[str] = None
     created_at: Optional[datetime.datetime] = None
-    attributes: list[ItemAttributeResponse] = []
+    attributes: dict[str, str] = {}
     editable_attrs: list[str] = []
     history: list[ItemHistoryResponse] = []
 
@@ -195,7 +215,12 @@ class ItemResponse(BaseModel):
 
 class ItemPreviewRequest(BaseModel):
     category_id: int
-    attributes: list[AttributeInput]
+    attributes: dict[str, str]
+
+
+class ItemPreviewResponse(BaseModel):
+    item_code: str
+    description: str
 
 
 # ─── Workflow ──────────────────────────────────────────────────────
@@ -221,7 +246,7 @@ class TransitionAction(BaseModel):
 # ─── Field Permission ──────────────────────────────────────────────
 
 class FieldPermissionCreate(BaseModel):
-    attr_key: str
+    attr_key: str = Field(pattern=r'^[a-zA-Z_][a-zA-Z0-9_]*$')
     role_id: int
     required: bool = False
     category_id: Optional[int] = None

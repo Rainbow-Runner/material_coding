@@ -10,7 +10,6 @@ const routes = [
   { path: '/items/:id', component: () => import('./views/ItemDetail.vue'), meta: { title: '物料详情' } },
   { path: '/categories', component: () => import('./views/Categories.vue'), meta: { title: '物料大类' } },
   { path: '/coding-rules', component: () => import('./views/CodingRules.vue'), meta: { title: '编码规则' } },
-  { path: '/lookups', component: () => import('./views/LookupTables.vue'), meta: { title: '码段映射表' } },
   { path: '/permissions', component: () => import('./views/FieldPermissions.vue'), meta: { title: '字段权限' } },
   { path: '/workflow', component: () => import('./views/WorkflowConfig.vue'), meta: { title: '工作流配置' } },
   { path: '/users', component: () => import('./views/Users.vue'), meta: { title: '用户管理' } },

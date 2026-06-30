@@ -24,9 +24,6 @@
       <router-link to="/coding-rules" class="nav-item" :class="{ active: $route.path === '/coding-rules' }">
         <span class="icon">📐</span> 编码规则
       </router-link>
-      <router-link to="/lookups" class="nav-item" :class="{ active: $route.path === '/lookups' }">
-        <span class="icon">📋</span> 码段映射表
-      </router-link>
       <router-link to="/permissions" class="nav-item" :class="{ active: $route.path === '/permissions' }">
         <span class="icon">🔐</span> 字段权限
       </router-link>

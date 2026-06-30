@@ -46,6 +46,38 @@ def generate_item_code(category_id: int, attrs: dict, db: Session) -> str:
     return code
 
 
+def preview_description(category_id: int, attrs: dict, db: Session) -> str:
+    rule = db.query(CodingRule).filter(
+        CodingRule.category_id == category_id,
+        CodingRule.active == True,
+    ).first()
+    if not rule:
+        raise ValueError("物料大类未配置编码规则或规则未启用")
+
+    segments = (
+        db.query(CodingRuleSegment)
+        .filter(CodingRuleSegment.rule_id == rule.id)
+        .all()
+    )
+    return _build_description(segments, attrs, rule.desc_separator or "", db)
+
+
+def generate_description(category_id: int, attrs: dict, db: Session) -> str:
+    rule = db.query(CodingRule).filter(
+        CodingRule.category_id == category_id,
+        CodingRule.active == True,
+    ).first()
+    if not rule:
+        raise ValueError("物料大类未配置编码规则或规则未启用")
+
+    segments = (
+        db.query(CodingRuleSegment)
+        .filter(CodingRuleSegment.rule_id == rule.id)
+        .all()
+    )
+    return _build_description(segments, attrs, rule.desc_separator or "", db)
+
+
 def _build_code(
     segments: list[CodingRuleSegment],
     attrs: dict,
@@ -69,7 +101,6 @@ def _build_code(
             parts.append(val)
 
         elif seg.segment_type == "lookup":
-            # Try source_field first, fallback to label
             key = seg.source_field or seg.label or ""
             raw_val = attrs.get(key)
             row = None
@@ -89,3 +120,43 @@ def _build_code(
             parts.append(str(num).zfill(seg.max_length or 4))
 
     return "".join(parts)
+
+
+def _build_description(
+    segments: list[CodingRuleSegment],
+    attrs: dict,
+    separator: str,
+    db: Session,
+) -> str:
+    ordered = [s for s in segments if s.desc_seq is not None]
+    ordered.sort(key=lambda s: s.desc_seq)
+    parts = []
+    for seg in ordered:
+        if seg.segment_type == "fixed":
+            val = seg.fixed_value or ""
+        elif seg.segment_type == "field":
+            val = attrs.get(seg.source_field, "")
+            val = str(val) if val is not None else ""
+        elif seg.segment_type == "lookup":
+            key = seg.source_field or seg.label or ""
+            raw_val = attrs.get(key)
+            row = None
+            if raw_val:
+                row = (
+                    db.query(CodingLookupRow)
+                    .filter(
+                        CodingLookupRow.table.has(table_name=seg.lookup_table),
+                        CodingLookupRow.display_value == raw_val,
+                    )
+                    .first()
+                )
+            if row:
+                val = row.description_value or row.display_value
+            else:
+                val = "?"
+        elif seg.segment_type == "autonum":
+            val = str(seg.next_number).zfill(seg.max_length or 4)
+        else:
+            val = ""
+        parts.append(seg.desc_prefix + val + seg.desc_suffix)
+    return separator.join(parts)
