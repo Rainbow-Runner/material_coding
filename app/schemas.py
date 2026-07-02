@@ -138,12 +138,14 @@ class LookupRowCreate(BaseModel):
     code_value: str = Field(pattern=r'^[A-Za-z0-9]+$')
     display_value: str
     description_value: Optional[str] = None
+    description_value_en: Optional[str] = None
     is_default: bool = False
 
 class LookupRowUpdate(BaseModel):
     code_value: str = Field(pattern=r'^[A-Za-z0-9]+$')
     display_value: str
     description_value: Optional[str] = None
+    description_value_en: Optional[str] = None
     is_default: bool = False
 
 class LookupTableCreate(BaseModel):
@@ -160,6 +162,7 @@ class LookupRowResponse(BaseModel):
     code_value: str
     display_value: str
     description_value: Optional[str] = None
+    description_value_en: Optional[str] = None
     is_default: bool
 
     class Config:
@@ -180,7 +183,14 @@ class LookupTableResponse(BaseModel):
 class ItemCreate(BaseModel):
     category_id: int
     description: Optional[str] = None
+    description_en: Optional[str] = None
     attributes: dict[str, str] = {}
+
+
+class ItemUpdate(BaseModel):
+    description: Optional[str] = None
+    description_en: Optional[str] = None
+    attributes: Optional[dict[str, str]] = None
 
 class ItemHistoryResponse(BaseModel):
     id: int
@@ -199,9 +209,11 @@ class ItemHistoryResponse(BaseModel):
 class ItemResponse(BaseModel):
     id: int
     item_code: str
+    internal_code: Optional[str] = None
     category_id: int
     category_name: Optional[str] = None
     description: Optional[str] = None
+    description_en: Optional[str] = None
     status: str
     created_by: int
     creator_name: Optional[str] = None
@@ -221,6 +233,7 @@ class ItemPreviewRequest(BaseModel):
 class ItemPreviewResponse(BaseModel):
     item_code: str
     description: str
+    description_en: str
 
 
 # ─── Workflow ──────────────────────────────────────────────────────
@@ -272,3 +285,45 @@ class EmailConfigUpdate(BaseModel):
     smtp_password: str
     smtp_from: str
     smtp_tls: bool = True
+
+
+# ─── Property Def ────────────────────────────────────────────────
+
+class PropertyDefCreate(BaseModel):
+    column_name: str
+    display_name: str
+    role_id: Optional[int] = None
+    sort_order: int = 0
+    data_type: str = "text"
+
+class PropertyDefUpdate(BaseModel):
+    display_name: Optional[str] = None
+    role_id: Optional[int] = None
+    sort_order: Optional[int] = None
+    data_type: Optional[str] = None
+
+class PropertyDefResponse(BaseModel):
+    id: int
+    column_name: str
+    display_name: str
+    role_id: Optional[int] = None
+    role_name: Optional[str] = None
+    sort_order: int = 0
+    data_type: str = "text"
+
+    class Config:
+        from_attributes = True
+
+
+# ─── Search / Import ─────────────────────────────────────────────
+
+class ItemSearchResult(BaseModel):
+    items: list[ItemResponse]
+    total: int
+    page: int
+    per_page: int
+
+class ImportResult(BaseModel):
+    total: int
+    created: int
+    errors: list[str] = []

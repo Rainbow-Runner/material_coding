@@ -1,6 +1,8 @@
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, Query
+import csv, io, re
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File
 from sqlalchemy.orm import Session
+from sqlalchemy import text
 from app.database import get_db
 from app.models import (
     User, UserRoleAssignment, Role,
@@ -8,6 +10,7 @@ from app.models import (
     CodingLookupTable, CodingLookupRow,
     Item, FieldPermission,
     WorkflowTransition, ItemHistory,
+    PropertyDef,
 )
 from app.schemas import (
     UserCreate, UserResponse, RoleResponse,
@@ -19,6 +22,8 @@ from app.schemas import (
     ItemHistoryResponse,
     TransitionCreate, TransitionResponse, TransitionAction,
     FieldPermissionCreate, FieldPermissionResponse,
+    PropertyDefCreate, PropertyDefUpdate, PropertyDefResponse,
+    ItemSearchResult, ImportResult,
 )
 from app.auth import hash_password, get_current_user, get_user_roles, get_user_role_ids
 from app.coding_engine import generate_item_code, preview_item_code, generate_description, preview_description
@@ -35,9 +40,11 @@ def _item_to_response(item: Item, db: Session, user: Optional[User] = None) -> I
     return ItemResponse(
         id=item.id,
         item_code=item.item_code,
+        internal_code=item.internal_code,
         category_id=item.category_id,
         category_name=item.category.name if item.category else None,
         description=item.description,
+        description_en=item.description_en,
         status=item.status,
         created_by=item.created_by,
         creator_name=item.creator.display_name if item.creator else None,
@@ -401,6 +408,38 @@ def list_items(
     return [_item_to_response(it, db, user) for it in items]
 
 
+@item_router.get("/search", response_model=ItemSearchResult)
+def search_items(
+    q: Optional[str] = Query(None),
+    status: Optional[str] = Query(None),
+    category_id: Optional[int] = Query(None),
+    page: int = Query(1, ge=1),
+    per_page: int = Query(20, ge=1, le=100),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    base = db.query(Item)
+    if q:
+        like = f"%{q}%"
+        base = base.filter(
+            Item.internal_code.ilike(like) |
+            Item.item_code.ilike(like) |
+            Item.description.ilike(like) |
+            Item.description_en.ilike(like)
+        )
+    if status:
+        base = base.filter(Item.status == status)
+    if category_id:
+        base = base.filter(Item.category_id == category_id)
+
+    total = base.count()
+    items = base.order_by(Item.created_at.desc()).offset((page - 1) * per_page).limit(per_page).all()
+    return ItemSearchResult(
+        items=[_item_to_response(it, db, user) for it in items],
+        total=total, page=page, per_page=per_page,
+    )
+
+
 @item_router.get("/{item_id}", response_model=ItemResponse)
 def get_item(item_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     item = db.query(Item).filter(Item.id == item_id).first()
@@ -414,8 +453,9 @@ def preview_item_code_endpoint(req: ItemPreviewRequest, db: Session = Depends(ge
     """预览编码和描述（不保存，不占用流水号）"""
     try:
         code = preview_item_code(req.category_id, req.attributes, db)
-        desc = preview_description(req.category_id, req.attributes, db)
-        return {"item_code": code, "description": desc}
+        desc = preview_description(req.category_id, req.attributes, db, lang="zh")
+        desc_en = preview_description(req.category_id, req.attributes, db, lang="en")
+        return {"item_code": code, "description": desc, "description_en": desc_en}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -434,9 +474,13 @@ def create_item(
 
     # 自动生成描述
     try:
-        auto_desc = generate_description(req.category_id, req.attributes, db)
+        auto_desc = generate_description(req.category_id, req.attributes, db, lang="zh")
     except ValueError:
         auto_desc = req.description or ""
+    try:
+        auto_desc_en = generate_description(req.category_id, req.attributes, db, lang="en")
+    except ValueError:
+        auto_desc_en = req.description_en or ""
 
     # 过滤无权限属性
     role_ids = get_user_role_ids(user, db)
@@ -450,6 +494,7 @@ def create_item(
         item_code=item_code,
         category_id=req.category_id,
         description=auto_desc,
+        description_en=auto_desc_en,
         status="draft",
         created_by=user.id,
         attributes=filtered_attrs,
@@ -506,9 +551,12 @@ def regenerate_item_description(
     if not item:
         raise HTTPException(status_code=404, detail="物料不存在")
     try:
-        desc = generate_description(item.category_id, item.attributes or {}, db)
+        desc = generate_description(item.category_id, item.attributes or {}, db, lang="zh")
+        desc_en = generate_description(item.category_id, item.attributes or {}, db, lang="en")
         item.description = desc
-        _record_history(db, item.id, "description_regenerated", user.id, field_value=desc)
+        item.description_en = desc_en
+        _record_history(db, item.id, "description_regenerated", user.id,
+                        field_value=f"zh:{desc} | en:{desc_en}")
         db.commit()
         db.refresh(item)
     except ValueError as e:
@@ -705,6 +753,137 @@ def list_statuses():
         {"value": "warehouse_done", "label": "仓储部完成"},
         {"value": "purchase_done", "label": "采购部完成"},
         {"value": "finance_done", "label": "财务部完成"},
+        {"value": "strategic_purchase_done", "label": "战略采购部完成"},
+        {"value": "execution_purchase_done", "label": "执行采购部完成"},
+        {"value": "logistics_done", "label": "物流部完成"},
+        {"value": "pmc_done", "label": "PMC部完成"},
+        {"value": "project_done", "label": "项目部完成"},
         {"value": "approved", "label": "已批准"},
         {"value": "rejected", "label": "已驳回"},
     ]
+
+
+# ─── Property Defs ─────────────────────────────────────────────────
+
+prop_router = APIRouter(prefix="/property-defs", tags=["属性定义"])
+
+@prop_router.get("", response_model=list[PropertyDefResponse])
+def list_property_defs(db: Session = Depends(get_db)):
+    defs = db.query(PropertyDef).order_by(PropertyDef.sort_order).all()
+    return [PropertyDefResponse(
+        id=d.id, column_name=d.column_name, display_name=d.display_name,
+        role_id=d.role_id, role_name=d.role.label if d.role else None,
+        sort_order=d.sort_order, data_type=d.data_type,
+    ) for d in defs]
+
+
+@prop_router.get("/{prop_id}", response_model=PropertyDefResponse)
+def get_property_def(prop_id: int, db: Session = Depends(get_db)):
+    d = db.query(PropertyDef).filter(PropertyDef.id == prop_id).first()
+    if not d:
+        raise HTTPException(status_code=404, detail="属性定义不存在")
+    return PropertyDefResponse(
+        id=d.id, column_name=d.column_name, display_name=d.display_name,
+        role_id=d.role_id, role_name=d.role.label if d.role else None,
+        sort_order=d.sort_order, data_type=d.data_type,
+    )
+
+
+@prop_router.put("/{prop_id}", response_model=PropertyDefResponse)
+def update_property_def(prop_id: int, req: PropertyDefUpdate, db: Session = Depends(get_db)):
+    d = db.query(PropertyDef).filter(PropertyDef.id == prop_id).first()
+    if not d:
+        raise HTTPException(status_code=404, detail="属性定义不存在")
+    if req.display_name is not None:
+        d.display_name = req.display_name
+    if req.role_id is not None:
+        d.role_id = req.role_id
+    if req.sort_order is not None:
+        d.sort_order = req.sort_order
+    if req.data_type is not None:
+        d.data_type = req.data_type
+    db.commit()
+    db.refresh(d)
+    return PropertyDefResponse(
+        id=d.id, column_name=d.column_name, display_name=d.display_name,
+        role_id=d.role_id, role_name=d.role.label if d.role else None,
+        sort_order=d.sort_order, data_type=d.data_type,
+    )
+
+
+@prop_router.put("/{prop_id}", response_model=PropertyDefResponse)
+
+# ─── Import CSV ─────────────────────────────────────────────────────
+
+def _sanitize_col(name: str) -> str:
+    s = re.sub(r'[^a-zA-Z0-9_]', '_', name.strip())
+    if s and s[0].isdigit():
+        s = '_' + s
+    return s or '_col'
+
+@item_router.post("/import/csv", response_model=ImportResult)
+def import_csv(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    if not file.filename.endswith('.csv'):
+        raise HTTPException(status_code=400, detail="仅支持 CSV 文件")
+
+    content = file.file.read().decode('utf-8-sig')
+    reader = csv.reader(io.StringIO(content))
+    headers = next(reader, [])
+    sanitized = [_sanitize_col(h) for h in headers]
+    _ = next(reader, [])  # skip department row
+
+    imp_cat = db.query(ItemCategory).filter(ItemCategory.code == "IMP").first()
+    if not imp_cat:
+        imp_cat = ItemCategory(code="IMP", name="导入数据")
+        db.add(imp_cat)
+        db.flush()
+
+    created = 0
+    errors = []
+    for row_idx, row in enumerate(reader, start=3):
+        if not any(cell.strip() for cell in row):
+            continue
+        try:
+            attrs = {}
+            desc = ""
+            desc_en = ""
+            for i, cell in enumerate(row):
+                if i >= len(sanitized):
+                    break
+                val = cell.strip()
+                key = sanitized[i]
+                hdr = headers[i] if i < len(headers) else key
+
+                if hdr == "Item notes":
+                    desc = val
+                elif hdr in ("Description1_English", "Description_English"):
+                    desc_en = val
+                elif hdr in ("2nd Item Number", "3rd Item Number", "Short Item No"):
+                    attrs[key] = val
+                elif val:
+                    attrs[key] = val
+
+            seq_val = db.execute(text("SELECT nextval('item_internal_seq')")).scalar()
+            internal_code = f"MC-{seq_val:010d}"
+
+            item = Item(
+                item_code=internal_code,
+                internal_code=internal_code,
+                category_id=imp_cat.id,
+                description=desc,
+                description_en=desc_en,
+                status="draft",
+                created_by=user.id,
+                attributes=attrs,
+            )
+            db.add(item)
+            created += 1
+        except Exception as e:
+            errors.append(f"第 {row_idx} 行错误: {str(e)}")
+
+    db.commit()
+    return ImportResult(total=created, created=created, errors=errors)

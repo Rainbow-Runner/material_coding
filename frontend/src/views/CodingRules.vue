@@ -222,7 +222,8 @@
           <div class="lookup-row-header" style="display:flex;gap:6px;margin-bottom:4px;font-size:11px;color:var(--gray-400);padding:0 2px">
             <span style="flex:1">编码值</span>
             <span style="flex:2">显示值</span>
-            <span style="flex:2">描述值</span>
+            <span style="flex:2">描述值(中文)</span>
+            <span style="flex:2">描述值(EN)</span>
             <span style="width:40px">默认</span>
             <span style="width:30px"></span>
           </div>
@@ -230,7 +231,8 @@
             <input v-model="row.code_value" class="form-control" :class="{ 'input-error': lookupFieldErrors['code_value_' + row._key] }" style="flex:1" placeholder="编码值" @input="validateLookupField('code_value_' + row._key, row.code_value)" />
             <span v-if="lookupFieldErrors['code_value_' + row._key]" class="field-err" style="position:absolute;margin-top:30px">{{ lookupFieldErrors['code_value_' + row._key] }}</span>
             <input v-model="row.display_value" class="form-control" style="flex:2" placeholder="显示值" />
-            <input v-model="row.description_value" class="form-control" style="flex:2" placeholder="描述值(默认=显示值)" />
+            <input v-model="row.description_value" class="form-control" style="flex:2" placeholder="中文描述值" />
+            <input v-model="row.description_value_en" class="form-control" style="flex:2" placeholder="英文描述值" />
             <label class="flex items-center gap-1" style="white-space:nowrap;font-size:13px;width:40px">
               <input type="checkbox" v-model="row.is_default" />
             </label>
@@ -613,7 +615,7 @@ function closeLookup() {
 }
 
 function addLookupRow() {
-  lookupRows.value.push({ code_value: '', display_value: '', description_value: '', is_default: false, _key: ++keyCounter })
+  lookupRows.value.push({ code_value: '', display_value: '', description_value: '', description_value_en: '', is_default: false, _key: ++keyCounter })
 }
 
 async function saveLookup() {
@@ -627,13 +629,17 @@ async function saveLookup() {
         if (row.id && existingIds.has(row.id)) {
           await api.put(`/lookups/rows/${row.id}`, {
             code_value: row.code_value, display_value: row.display_value,
-            description_value: row.description_value || null, is_default: row.is_default,
+            description_value: row.description_value || null,
+            description_value_en: row.description_value_en || null,
+            is_default: row.is_default,
           })
           existingIds.delete(row.id)
         } else {
           await api.post(`/lookups/${lookupTableId.value}/rows`, {
             code_value: row.code_value, display_value: row.display_value,
-            description_value: row.description_value || null, is_default: row.is_default,
+            description_value: row.description_value || null,
+            description_value_en: row.description_value_en || null,
+            is_default: row.is_default,
           })
         }
       }
@@ -648,7 +654,9 @@ async function saveLookup() {
         table_name: lookupMeta.table_name, label: lookupMeta.label,
         rows: lookupRows.value.map(r => ({
           code_value: r.code_value, display_value: r.display_value,
-          description_value: r.description_value || null, is_default: r.is_default,
+          description_value: r.description_value || null,
+          description_value_en: r.description_value_en || null,
+          is_default: r.is_default,
         })),
       })
       lookupTableId.value = res.data.id

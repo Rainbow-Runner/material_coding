@@ -77,14 +77,27 @@
       <div class="card" style="margin-bottom:16px" v-if="previewCode">
         <div class="card-header"><h3>自动生成的描述</h3></div>
         <div class="card-body">
-          <div style="padding:8px 12px;background:var(--gray-50);border-radius:var(--radius);font-size:13px;font-family:monospace;color:#16a085;margin-bottom:8px">
-            {{ previewDescription }}
+          <div style="display:flex;gap:16px">
+            <div style="flex:1">
+              <div style="padding:8px 12px;background:var(--gray-50);border-radius:var(--radius);font-size:13px;font-family:monospace;color:#16a085;margin-bottom:8px">
+                {{ previewDescription }}
+              </div>
+              <div class="form-group">
+                <label>中文物料描述 (可手动编辑覆盖)</label>
+                <textarea v-model="form.description" class="form-control" placeholder="自动生成后可按需修改..." rows="2"></textarea>
+              </div>
+            </div>
+            <div style="flex:1">
+              <div style="padding:8px 12px;background:var(--gray-50);border-radius:var(--radius);font-size:13px;font-family:monospace;color:#2980b9;margin-bottom:8px">
+                {{ previewDescriptionEn }}
+              </div>
+              <div class="form-group">
+                <label>English Description (overridable)</label>
+                <textarea v-model="form.description_en" class="form-control" placeholder="Auto-generated, editable..." rows="2"></textarea>
+              </div>
+            </div>
           </div>
-          <div class="form-group">
-            <label>物料描述 (可手动编辑覆盖)</label>
-            <textarea v-model="form.description" class="form-control" placeholder="自动生成后可按需修改..." rows="2"></textarea>
-          </div>
-          <div v-if="editing">
+          <div v-if="editing" class="mt-2">
             <button class="btn btn-sm btn-secondary" @click="regenerateDescription" :disabled="regenerating">
               {{ regenerating ? '重新生成中...' : '🔄 重新生成描述' }}
             </button>
@@ -119,6 +132,7 @@ const codingRule = ref(null)
 const lookups = ref({})
 const previewCode = ref('')
 const previewDescription = ref('')
+const previewDescriptionEn = ref('')
 const error = ref('')
 const saving = ref(false)
 const regenerating = ref(false)
@@ -126,6 +140,7 @@ const regenerating = ref(false)
 const form = reactive({
   category_id: '',
   description: '',
+  description_en: '',
   attributes: {},
 })
 
@@ -195,7 +210,8 @@ async function previewCodeAction() {
     const res = await api.post('/items/preview-code', { category_id: form.category_id, attributes: form.attributes })
     previewCode.value = res.data.item_code
     previewDescription.value = res.data.description || ''
-  } catch { previewCode.value = ''; previewDescription.value = '' }
+    previewDescriptionEn.value = res.data.description_en || ''
+  } catch { previewCode.value = ''; previewDescription.value = ''; previewDescriptionEn.value = '' }
 }
 
 async function onCategoryChange(resetAttrs = true) {
@@ -229,6 +245,7 @@ async function saveItem() {
       const res = await api.post('/items', {
         category_id: form.category_id,
         description: form.description,
+        description_en: form.description_en,
         attributes: attrs,
       })
       router.push(`/items/${res.data.id}`)
@@ -245,6 +262,7 @@ async function regenerateDescription() {
   try {
     const res = await api.post(`/items/${route.params.id}/regenerate-description`)
     form.description = res.data.description
+    form.description_en = res.data.description_en
   } catch (e) {
     error.value = e.response?.data?.detail || '重新生成描述失败'
   } finally { regenerating.value = false }
@@ -258,6 +276,7 @@ onMounted(async () => {
     item.value = res.data
     form.category_id = item.value.category_id
     form.description = item.value.description || ''
+    form.description_en = item.value.description_en || ''
     form.attributes = { ...(item.value.attributes || {}) }
     await onCategoryChange(false)
   }

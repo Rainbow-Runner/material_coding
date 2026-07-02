@@ -10,11 +10,14 @@
         <span class="icon">📊</span> 首页
       </router-link>
       <router-link to="/items" class="nav-item" :class="{ active: $route.path.startsWith('/items') }">
-        <span class="icon">📦</span> 物料列表
+        <span class="icon">📦</span> 物料查询
         <span class="badge" v-if="pendingCount">{{ pendingCount }}</span>
       </router-link>
       <router-link to="/items/new" class="nav-item" :class="{ active: $route.path === '/items/new' }">
         <span class="icon">➕</span> 新建物料
+      </router-link>
+      <router-link to="/import" class="nav-item" :class="{ active: $route.path === '/import' }">
+        <span class="icon">📥</span> 数据导入
       </router-link>
 
       <div class="nav-section" style="margin-top:16px">系统配置</div>

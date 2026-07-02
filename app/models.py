@@ -129,7 +129,8 @@ class CodingLookupRow(Base):
     table_id = Column(Integer, ForeignKey("coding_lookup_tables.id", ondelete="CASCADE"), nullable=False)
     code_value = Column(String(50), nullable=False)                # "WN"
     display_value = Column(String(200), nullable=False)            # "对焊法兰"
-    description_value = Column(String(200), nullable=True)         # "法兰WN" (描述中使用的文本)
+    description_value = Column(String(200), nullable=True)         # "法兰WN" (中文描述中使用的文本)
+    description_value_en = Column(String(200), nullable=True)      # "WN Flange" (英文描述中使用的文本)
     is_default = Column(Boolean, default=False)
 
     table = relationship("CodingLookupTable", back_populates="rows")
@@ -142,8 +143,10 @@ class Item(Base):
 
     id = Column(Integer, primary_key=True)
     item_code = Column(String(100), unique=True, nullable=False)
+    internal_code = Column(String(20), unique=True, nullable=False)
     category_id = Column(Integer, ForeignKey("item_categories.id"), nullable=False)
     description = Column(Text)
+    description_en = Column(Text)
     status = Column(String(30), default="draft", index=True)       # 工作流状态
     created_by = Column(Integer, ForeignKey("users.id"), nullable=False)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
@@ -179,6 +182,21 @@ class WorkflowTransition(Base):
     from_status = Column(String(30), nullable=False)
     to_status = Column(String(30), nullable=False)
     role_id = Column(Integer, ForeignKey("roles.id"), nullable=False)
+
+    role = relationship("Role", lazy="selectin")
+
+
+# ─── 属性定义（CSV导入后生成）────────────────────────────────────────
+
+class PropertyDef(Base):
+    __tablename__ = "property_defs"
+
+    id = Column(Integer, primary_key=True)
+    column_name = Column(String(100), unique=True, nullable=False)
+    display_name = Column(String(200), nullable=False)
+    role_id = Column(Integer, ForeignKey("roles.id"), nullable=True)
+    sort_order = Column(Integer, default=0)
+    data_type = Column(String(20), default="text")
 
     role = relationship("Role", lazy="selectin")
 

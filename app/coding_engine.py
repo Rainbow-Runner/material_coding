@@ -46,7 +46,13 @@ def generate_item_code(category_id: int, attrs: dict, db: Session) -> str:
     return code
 
 
-def preview_description(category_id: int, attrs: dict, db: Session) -> str:
+def _get_desc_for_lang(row: CodingLookupRow, lang: str) -> str:
+    if lang == "en":
+        return row.description_value_en or row.description_value or row.display_value
+    return row.description_value or row.display_value
+
+
+def preview_description(category_id: int, attrs: dict, db: Session, lang: str = "zh") -> str:
     rule = db.query(CodingRule).filter(
         CodingRule.category_id == category_id,
         CodingRule.active == True,
@@ -59,10 +65,10 @@ def preview_description(category_id: int, attrs: dict, db: Session) -> str:
         .filter(CodingRuleSegment.rule_id == rule.id)
         .all()
     )
-    return _build_description(segments, attrs, rule.desc_separator or "", db)
+    return _build_description(segments, attrs, rule.desc_separator or "", db, lang)
 
 
-def generate_description(category_id: int, attrs: dict, db: Session) -> str:
+def generate_description(category_id: int, attrs: dict, db: Session, lang: str = "zh") -> str:
     rule = db.query(CodingRule).filter(
         CodingRule.category_id == category_id,
         CodingRule.active == True,
@@ -75,7 +81,7 @@ def generate_description(category_id: int, attrs: dict, db: Session) -> str:
         .filter(CodingRuleSegment.rule_id == rule.id)
         .all()
     )
-    return _build_description(segments, attrs, rule.desc_separator or "", db)
+    return _build_description(segments, attrs, rule.desc_separator or "", db, lang)
 
 
 def _build_code(
@@ -127,6 +133,7 @@ def _build_description(
     attrs: dict,
     separator: str,
     db: Session,
+    lang: str = "zh",
 ) -> str:
     ordered = [s for s in segments if s.desc_seq is not None]
     ordered.sort(key=lambda s: s.desc_seq)
@@ -151,7 +158,7 @@ def _build_description(
                     .first()
                 )
             if row:
-                val = row.description_value or row.display_value
+                val = _get_desc_for_lang(row, lang)
             else:
                 val = "?"
         elif seg.segment_type == "autonum":

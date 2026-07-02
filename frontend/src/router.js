@@ -4,10 +4,11 @@ import { useAuthStore } from './stores/auth.js'
 const routes = [
   { path: '/login', component: () => import('./views/Login.vue') },
   { path: '/', component: () => import('./views/Dashboard.vue'), meta: { title: '首页' } },
-  { path: '/items', component: () => import('./views/ItemList.vue'), meta: { title: '物料列表' } },
+  { path: '/items', component: () => import('./views/ItemSearch.vue'), meta: { title: '物料查询' } },
   { path: '/items/new', component: () => import('./views/ItemForm.vue'), meta: { title: '新建物料' } },
   { path: '/items/:id/edit', component: () => import('./views/ItemForm.vue'), meta: { title: '编辑物料' } },
   { path: '/items/:id', component: () => import('./views/ItemDetail.vue'), meta: { title: '物料详情' } },
+  { path: '/import', component: () => import('./views/ItemImport.vue'), meta: { title: '数据导入' } },
   { path: '/categories', component: () => import('./views/Categories.vue'), meta: { title: '物料大类' } },
   { path: '/coding-rules', component: () => import('./views/CodingRules.vue'), meta: { title: '编码规则' } },
   { path: '/permissions', component: () => import('./views/FieldPermissions.vue'), meta: { title: '字段权限' } },
