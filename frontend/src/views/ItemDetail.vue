@@ -50,7 +50,10 @@
           <div v-else class="detail-grid" style="grid-template-columns:repeat(auto-fill,minmax(280px,1fr))">
             <div class="detail-item" v-for="(val, key) in item.attributes" :key="key">
               <div class="label" :title="key" style="font-size:11px;word-break:break-all">{{ attrDisplayName(key) }}</div>
-              <div class="value" style="font-size:13px">{{ val || '-' }}</div>
+              <div class="value" style="font-size:13px">
+                {{ val || '-' }}
+                <span v-if="item.locked_attrs?.includes(key)" class="status-badge status-rejected" style="margin-left:6px">已锁定</span>
+              </div>
             </div>
           </div>
         </div>
@@ -63,6 +66,31 @@
             <button v-for="act in availableActions" :key="act.id" class="btn btn-primary" @click="doTransition(act)">
               → 流转至 {{ statusLabels[act.to_status] || act.to_status }}
             </button>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="workflow.tasks?.length" class="card" style="margin-bottom:16px">
+        <div class="card-header"><h3>流程任务</h3></div>
+        <div class="card-body">
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>节点</th><th>角色</th><th>状态</th><th>可编辑字段</th><th></th></tr></thead>
+              <tbody>
+                <tr v-for="task in workflow.tasks" :key="task.id">
+                  <td>{{ task.node_name }}</td>
+                  <td>{{ task.role_name }}</td>
+                  <td><span class="status-badge" :class="task.status === 'active' ? 'status-engineering_done' : 'status-draft'">{{ task.status }}</span></td>
+                  <td>
+                    <span v-for="key in task.editable_attrs" :key="key" class="status-badge status-draft" style="margin-right:4px">{{ attrDisplayName(key) }}</span>
+                  </td>
+                  <td class="actions">
+                    <router-link v-if="task.status === 'active'" class="btn btn-sm btn-primary" :to="`/items/${item.id}/edit?task_id=${task.id}`">处理</router-link>
+                    <button v-if="task.status === 'active'" class="btn btn-sm btn-secondary" @click="returnTask(task)">退回</button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
           </div>
         </div>
       </div>
@@ -107,6 +135,7 @@ const item = ref({})
 const availableActions = ref([])
 const regenerating = ref(false)
 const propDefMap = ref({})
+const workflow = ref({ tasks: [] })
 
 const statusLabels = {
   draft: '草稿', engineering_done: '工程部完成', qc_done: '质检部完成',
@@ -123,13 +152,15 @@ function attrDisplayName(key) {
 async function fetchItem() {
   loading.value = true
   try {
-    const [itemRes, actionsRes, propRes] = await Promise.all([
+    const [itemRes, actionsRes, propRes, workflowRes] = await Promise.all([
       api.get(`/items/${route.params.id}`),
       api.get('/workflow/available-actions', { params: { item_id: route.params.id } }).catch(() => ({ data: [] })),
       api.get('/property-defs'),
+      api.get(`/workflow/items/${route.params.id}`).catch(() => ({ data: { tasks: [] } })),
     ])
     item.value = itemRes.data
     availableActions.value = actionsRes.data || []
+    workflow.value = workflowRes.data || { tasks: [] }
     const map = {}
     for (const pd of propRes.data) map[pd.column_name] = pd.display_name
     propDefMap.value = map
@@ -153,6 +184,23 @@ async function regenerateDesc() {
   } catch (e) {
     alert(e.response?.data?.detail || '重新生成描述失败')
   } finally { regenerating.value = false }
+}
+
+async function returnTask(task) {
+  try {
+    const targets = (await api.get(`/workflow/tasks/${task.id}/return-targets`)).data || []
+    if (!targets.length) return alert('没有可退回目标')
+    const labels = targets.map((t, i) => `${i + 1}. ${t.node_name} (${t.role_name})`).join('\n')
+    const selected = prompt(`选择退回目标序号：\n${labels}`)
+    const idx = Number(selected) - 1
+    if (!targets[idx]) return
+    const reason = prompt('退回原因')
+    if (!reason) return
+    await api.post(`/workflow/tasks/${task.id}/return`, { target_task_id: targets[idx].id, reason })
+    fetchItem()
+  } catch (e) {
+    alert(e.response?.data?.detail || '退回失败')
+  }
 }
 
 onMounted(fetchItem)

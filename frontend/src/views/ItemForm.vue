@@ -59,6 +59,7 @@
             <div class="form-group" v-for="attr in group" :key="attr.key" :style="{flex:1}">
               <label>{{ attr.label }}
                 <span v-if="attr.required" style="color:#e85555">*</span>
+                <span v-if="attr.locked" style="color:#bf3c3c;font-size:11px;margin-left:4px">(已锁定)</span>
                 <span v-if="!attr.editable" style="color:var(--gray-400);font-size:11px;margin-left:4px">(只读)</span>
               </label>
               <select v-if="attr.type === 'select'" v-model="form.attributes[attr.key]" class="form-control" :disabled="!attr.editable" @change="previewCodeAction">
@@ -107,6 +108,9 @@
 
       <div class="flex gap-2" style="justify-content:flex-end">
         <button class="btn btn-secondary" @click="$router.push('/items')">取消</button>
+        <button class="btn btn-secondary" v-if="taskId" @click="completeTask" :disabled="saving">
+          完成任务
+        </button>
         <button class="btn btn-primary" @click="saveItem" :disabled="saving">
           {{ saving ? '保存中...' : (editing ? '保存属性' : '创建物料') }}
         </button>
@@ -136,6 +140,9 @@ const previewDescriptionEn = ref('')
 const error = ref('')
 const saving = ref(false)
 const regenerating = ref(false)
+const activeTask = ref(null)
+const propDefMap = ref({})
+const taskId = route.query.task_id || ''
 
 const form = reactive({
   category_id: '',
@@ -145,6 +152,26 @@ const form = reactive({
 })
 
 const attributeGroups = computed(() => {
+  if (editing.value && activeTask.value) {
+    const fields = activeTask.value.editable_attrs || []
+    const required = new Set(activeTask.value.required_attrs || [])
+    const groups = []
+    let row = []
+    for (const key of fields) {
+      row.push({
+        key,
+        label: propDefMap.value[key] || key,
+        type: 'text',
+        options: [],
+        required: required.has(key),
+        editable: item.value.editable_attrs?.includes(key),
+        locked: item.value.locked_attrs?.includes(key),
+      })
+      if (row.length >= 3) { groups.push([...row]); row = [] }
+    }
+    if (row.length) groups.push(row)
+    return groups
+  }
   if (!codingRule.value) return []
   const group = []
   const row = []
@@ -185,7 +212,7 @@ function getFieldDef(seg) {
   }
   if (seg.max_length > 0) type = 'text'
 
-  return { key, label: seg.label, type, options, required: true, editable: isEditable }
+  return { key, label: seg.label, type, options, required: true, editable: isEditable, locked: item.value.locked_attrs?.includes(key) }
 }
 
 function segmentPreview(seg) {
@@ -240,7 +267,11 @@ async function saveItem() {
 
   try {
     if (editing.value) {
-      await api.put(`/items/${route.params.id}/attributes`, attrs)
+      if (taskId) {
+        await api.put(`/workflow/tasks/${taskId}/attributes`, { attributes: attrs })
+      } else {
+        await api.put(`/items/${route.params.id}/attributes`, attrs)
+      }
     } else {
       const res = await api.post('/items', {
         category_id: form.category_id,
@@ -254,6 +285,21 @@ async function saveItem() {
     router.push(`/items/${route.params.id}`)
   } catch (e) {
     error.value = e.response?.data?.detail || '保存失败'
+  } finally { saving.value = false }
+}
+
+async function completeTask() {
+  saving.value = true; error.value = ''
+  const attrs = {}
+  for (const [k, v] of Object.entries(form.attributes)) {
+    if (v && activeTask.value?.editable_attrs?.includes(k)) attrs[k] = v
+  }
+  try {
+    await api.put(`/workflow/tasks/${taskId}/attributes`, { attributes: attrs })
+    await api.post(`/workflow/tasks/${taskId}/complete`, { comment: `${auth.displayName} 确认` })
+    router.push(`/items/${route.params.id}`)
+  } catch (e) {
+    error.value = e.response?.data?.detail || '完成任务失败'
   } finally { saving.value = false }
 }
 
@@ -273,11 +319,16 @@ onMounted(async () => {
   if (route.params.id) {
     editing.value = true
     const res = await api.get(`/items/${route.params.id}`)
+    const propRes = await api.get('/property-defs').catch(() => ({ data: [] }))
     item.value = res.data
+    propDefMap.value = Object.fromEntries((propRes.data || []).map(pd => [pd.column_name, pd.display_name]))
     form.category_id = item.value.category_id
     form.description = item.value.description || ''
     form.description_en = item.value.description_en || ''
     form.attributes = { ...(item.value.attributes || {}) }
+    if (taskId) {
+      activeTask.value = (await api.get(`/workflow/tasks/${taskId}`)).data
+    }
     await onCategoryChange(false)
   }
 })

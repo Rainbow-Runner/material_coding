@@ -151,11 +151,14 @@ class Item(Base):
     created_by = Column(Integer, ForeignKey("users.id"), nullable=False)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
     attributes = Column(JSONB, default=dict, nullable=False)
+    code_generation_snapshot = Column(JSONB, default=dict, nullable=False)
+    locked_fields = Column(JSONB, default=dict, nullable=False)
 
     category = relationship("ItemCategory", lazy="selectin")
     creator = relationship("User", lazy="selectin")
     history = relationship("ItemHistory", back_populates="item",
                            order_by="ItemHistory.created_at", lazy="selectin")
+    workflow_instances = relationship("ItemWorkflowInstance", back_populates="item", lazy="selectin")
 
 
 # ─── 字段权限（哪个角色可写哪些属性） ──────────────────────────────
@@ -184,6 +187,177 @@ class WorkflowTransition(Base):
     role_id = Column(Integer, ForeignKey("roles.id"), nullable=False)
 
     role = relationship("Role", lazy="selectin")
+
+
+# ─── 可配置流程模板 ──────────────────────────────────────────────────
+
+class WorkflowTemplate(Base):
+    __tablename__ = "workflow_templates"
+
+    id = Column(Integer, primary_key=True)
+    name = Column(String(100), nullable=False)
+    description = Column(Text)
+    version = Column(Integer, default=1, nullable=False)
+    status = Column(String(20), default="draft", nullable=False)  # draft / published / archived
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    published_at = Column(DateTime, nullable=True)
+
+    nodes = relationship("WorkflowNode", back_populates="template", cascade="all, delete-orphan", lazy="selectin")
+    edges = relationship("WorkflowEdge", back_populates="template", cascade="all, delete-orphan", lazy="selectin")
+    creator = relationship("User", lazy="selectin")
+
+
+class CategoryWorkflowBinding(Base):
+    __tablename__ = "category_workflow_bindings"
+
+    id = Column(Integer, primary_key=True)
+    category_id = Column(Integer, ForeignKey("item_categories.id"), nullable=False)
+    workflow_template_id = Column(Integer, ForeignKey("workflow_templates.id"), nullable=False)
+    active = Column(Boolean, default=True, nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+    category = relationship("ItemCategory", lazy="selectin")
+    workflow_template = relationship("WorkflowTemplate", lazy="selectin")
+
+
+class WorkflowNode(Base):
+    __tablename__ = "workflow_nodes"
+
+    id = Column(Integer, primary_key=True)
+    template_id = Column(Integer, ForeignKey("workflow_templates.id", ondelete="CASCADE"), nullable=False)
+    node_key = Column(String(50), nullable=False)
+    name = Column(String(100), nullable=False)
+    node_type = Column(String(30), nullable=False)  # start / task / parallel_split / parallel_join / end
+    completion_policy = Column(String(20), default="all", nullable=False)
+    position_x = Column(Integer, default=0)
+    position_y = Column(Integer, default=0)
+    config = Column(JSONB, default=dict, nullable=False)
+
+    template = relationship("WorkflowTemplate", back_populates="nodes")
+    roles = relationship("WorkflowNodeRole", back_populates="node", cascade="all, delete-orphan", lazy="selectin")
+    field_permissions = relationship("WorkflowNodeFieldPermission", back_populates="node", cascade="all, delete-orphan", lazy="selectin")
+
+    __table_args__ = (UniqueConstraint("template_id", "node_key"),)
+
+
+class WorkflowNodeRole(Base):
+    __tablename__ = "workflow_node_roles"
+
+    id = Column(Integer, primary_key=True)
+    node_id = Column(Integer, ForeignKey("workflow_nodes.id", ondelete="CASCADE"), nullable=False)
+    role_id = Column(Integer, ForeignKey("roles.id"), nullable=False)
+
+    node = relationship("WorkflowNode", back_populates="roles")
+    role = relationship("Role", lazy="selectin")
+
+    __table_args__ = (UniqueConstraint("node_id", "role_id"),)
+
+
+class WorkflowEdge(Base):
+    __tablename__ = "workflow_edges"
+
+    id = Column(Integer, primary_key=True)
+    template_id = Column(Integer, ForeignKey("workflow_templates.id", ondelete="CASCADE"), nullable=False)
+    from_node_id = Column(Integer, ForeignKey("workflow_nodes.id", ondelete="CASCADE"), nullable=False)
+    to_node_id = Column(Integer, ForeignKey("workflow_nodes.id", ondelete="CASCADE"), nullable=False)
+    edge_type = Column(String(20), default="forward", nullable=False)  # forward / return
+    condition = Column(JSONB, default=dict, nullable=False)
+
+    template = relationship("WorkflowTemplate", back_populates="edges")
+    from_node = relationship("WorkflowNode", foreign_keys=[from_node_id], lazy="selectin")
+    to_node = relationship("WorkflowNode", foreign_keys=[to_node_id], lazy="selectin")
+
+
+class WorkflowNodeFieldPermission(Base):
+    __tablename__ = "workflow_node_field_permissions"
+
+    id = Column(Integer, primary_key=True)
+    node_id = Column(Integer, ForeignKey("workflow_nodes.id", ondelete="CASCADE"), nullable=False)
+    attr_key = Column(String(100), nullable=False)
+    visible = Column(Boolean, default=True, nullable=False)
+    editable = Column(Boolean, default=True, nullable=False)
+    required = Column(Boolean, default=False, nullable=False)
+    lock_on_complete = Column(Boolean, default=True, nullable=False)
+
+    node = relationship("WorkflowNode", back_populates="field_permissions")
+
+    __table_args__ = (UniqueConstraint("node_id", "attr_key"),)
+
+
+class ItemWorkflowInstance(Base):
+    __tablename__ = "item_workflow_instances"
+
+    id = Column(Integer, primary_key=True)
+    item_id = Column(Integer, ForeignKey("items.id", ondelete="CASCADE"), nullable=False)
+    template_id = Column(Integer, ForeignKey("workflow_templates.id"), nullable=False)
+    template_version = Column(Integer, nullable=False)
+    status = Column(String(30), default="in_progress", nullable=False)
+    started_at = Column(DateTime, default=datetime.datetime.utcnow)
+    completed_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+    item = relationship("Item", back_populates="workflow_instances")
+    template = relationship("WorkflowTemplate", lazy="selectin")
+    tasks = relationship("ItemWorkflowTask", back_populates="instance", cascade="all, delete-orphan", lazy="selectin")
+
+
+class ItemWorkflowTask(Base):
+    __tablename__ = "item_workflow_tasks"
+
+    id = Column(Integer, primary_key=True)
+    instance_id = Column(Integer, ForeignKey("item_workflow_instances.id", ondelete="CASCADE"), nullable=False)
+    item_id = Column(Integer, ForeignKey("items.id", ondelete="CASCADE"), nullable=False)
+    node_id = Column(Integer, ForeignKey("workflow_nodes.id"), nullable=False)
+    role_id = Column(Integer, ForeignKey("roles.id"), nullable=True)
+    status = Column(String(30), default="pending", nullable=False)  # pending / active / completed / returned / skipped / stale
+    assigned_to = Column(Integer, ForeignKey("users.id"), nullable=True)
+    activated_at = Column(DateTime, nullable=True)
+    completed_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    completed_at = Column(DateTime, nullable=True)
+    returned_from_task_id = Column(Integer, ForeignKey("item_workflow_tasks.id"), nullable=True)
+    return_reason = Column(Text)
+
+    instance = relationship("ItemWorkflowInstance", back_populates="tasks")
+    item = relationship("Item", lazy="selectin")
+    node = relationship("WorkflowNode", lazy="selectin")
+    role = relationship("Role", lazy="selectin")
+    assignee = relationship("User", foreign_keys=[assigned_to], lazy="selectin")
+    completer = relationship("User", foreign_keys=[completed_by], lazy="selectin")
+
+
+class ItemFieldLock(Base):
+    __tablename__ = "item_field_locks"
+
+    id = Column(Integer, primary_key=True)
+    item_id = Column(Integer, ForeignKey("items.id", ondelete="CASCADE"), nullable=False)
+    attr_key = Column(String(100), nullable=False)
+    locked_by_task_id = Column(Integer, ForeignKey("item_workflow_tasks.id"), nullable=False)
+    locked_by_node_id = Column(Integer, ForeignKey("workflow_nodes.id"), nullable=False)
+    locked_at = Column(DateTime, default=datetime.datetime.utcnow)
+    unlocked_at = Column(DateTime, nullable=True)
+    active = Column(Boolean, default=True, nullable=False)
+
+    item = relationship("Item", lazy="selectin")
+    task = relationship("ItemWorkflowTask", lazy="selectin")
+    node = relationship("WorkflowNode", lazy="selectin")
+
+
+class ItemAttributeHistory(Base):
+    __tablename__ = "item_attribute_history"
+
+    id = Column(Integer, primary_key=True)
+    item_id = Column(Integer, ForeignKey("items.id", ondelete="CASCADE"), nullable=False)
+    task_id = Column(Integer, ForeignKey("item_workflow_tasks.id"), nullable=True)
+    attr_key = Column(String(100), nullable=False)
+    old_value = Column(Text)
+    new_value = Column(Text)
+    operator_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+    item = relationship("Item", lazy="selectin")
+    task = relationship("ItemWorkflowTask", lazy="selectin")
+    operator = relationship("User", lazy="selectin")
 
 
 # ─── 属性定义（CSV导入后生成）────────────────────────────────────────

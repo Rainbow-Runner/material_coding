@@ -2,7 +2,10 @@
   <div>
     <div class="page-header">
       <div><h2>编码规则</h2><div class="subtitle">按物料大类配置分段编码规则，管理码段映射表</div></div>
-      <button class="btn btn-primary" @click="openCreate">+ 新建编码规则</button>
+      <div class="flex gap-2">
+        <router-link class="btn btn-secondary" to="/items/batch">批量生成</router-link>
+        <button class="btn btn-primary" @click="openCreate">+ 新建编码规则</button>
+      </div>
     </div>
 
     <div v-if="loading" class="loading">加载中...</div>

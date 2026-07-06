@@ -11,29 +11,35 @@
       </router-link>
       <router-link to="/items" class="nav-item" :class="{ active: $route.path.startsWith('/items') }">
         <span class="icon">📦</span> 物料查询
+      </router-link>
+      <router-link to="/tasks" class="nav-item" :class="{ active: $route.path === '/tasks' }">
+        <span class="icon">✅</span> 我的待办
         <span class="badge" v-if="pendingCount">{{ pendingCount }}</span>
       </router-link>
       <router-link to="/items/new" class="nav-item" :class="{ active: $route.path === '/items/new' }">
         <span class="icon">➕</span> 新建物料
       </router-link>
+      <router-link to="/items/batch" class="nav-item" :class="{ active: $route.path === '/items/batch' }">
+        <span class="icon">▦</span> 批量生成
+      </router-link>
       <router-link to="/import" class="nav-item" :class="{ active: $route.path === '/import' }">
         <span class="icon">📥</span> 数据导入
       </router-link>
 
-      <div class="nav-section" style="margin-top:16px">系统配置</div>
-      <router-link to="/categories" class="nav-item" :class="{ active: $route.path === '/categories' }">
+      <div v-if="isAdmin" class="nav-section" style="margin-top:16px">系统配置</div>
+      <router-link v-if="isAdmin" to="/categories" class="nav-item" :class="{ active: $route.path === '/categories' }">
         <span class="icon">📁</span> 物料大类
       </router-link>
-      <router-link to="/coding-rules" class="nav-item" :class="{ active: $route.path === '/coding-rules' }">
+      <router-link v-if="isAdmin" to="/coding-rules" class="nav-item" :class="{ active: $route.path === '/coding-rules' }">
         <span class="icon">📐</span> 编码规则
       </router-link>
-      <router-link to="/permissions" class="nav-item" :class="{ active: $route.path === '/permissions' }">
+      <router-link v-if="isAdmin" to="/permissions" class="nav-item" :class="{ active: $route.path === '/permissions' }">
         <span class="icon">🔐</span> 字段权限
       </router-link>
-      <router-link to="/workflow" class="nav-item" :class="{ active: $route.path === '/workflow' }">
+      <router-link v-if="isAdmin" to="/workflow" class="nav-item" :class="{ active: $route.path === '/workflow' }">
         <span class="icon">🔄</span> 工作流配置
       </router-link>
-      <router-link to="/users" class="nav-item" :class="{ active: $route.path === '/users' }">
+      <router-link v-if="isAdmin" to="/users" class="nav-item" :class="{ active: $route.path === '/users' }">
         <span class="icon">👤</span> 用户管理
       </router-link>
     </nav>
@@ -51,16 +57,17 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { computed, ref, onMounted } from 'vue'
 import { useAuthStore } from '../stores/auth.js'
 import api from '../api.js'
 
 const auth = useAuthStore()
 const pendingCount = ref(0)
+const isAdmin = computed(() => auth.roles.some(r => ['admin', 'workflow_admin', 'coding_admin', 'user_admin'].includes(r)))
 
 onMounted(async () => {
   try {
-    const res = await api.get('/items', { params: { status: 'draft' } })
+    const res = await api.get('/workflow/tasks/my')
     pendingCount.value = res.data.length
   } catch { pendingCount.value = 0 }
 })

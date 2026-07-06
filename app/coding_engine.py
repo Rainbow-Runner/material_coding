@@ -33,6 +33,7 @@ def generate_item_code(category_id: int, attrs: dict, db: Session) -> str:
         db.query(CodingRuleSegment)
         .filter(CodingRuleSegment.rule_id == rule.id)
         .order_by(CodingRuleSegment.seq)
+        .with_for_update()
         .all()
     )
     code = _build_code(segments, attrs, db, preview=False)
@@ -41,9 +42,46 @@ def generate_item_code(category_id: int, attrs: dict, db: Session) -> str:
     for seg in segments:
         if seg.segment_type == "autonum":
             seg.next_number += 1
-    db.commit()
-
     return code
+
+
+def build_rule_snapshot(category_id: int, db: Session) -> dict:
+    """保存生成时的规则快照，后续属性流程不再跟踪编码规则变化。"""
+    rule = db.query(CodingRule).filter(
+        CodingRule.category_id == category_id,
+        CodingRule.active == True,
+    ).first()
+    if not rule:
+        return {}
+    segments = (
+        db.query(CodingRuleSegment)
+        .filter(CodingRuleSegment.rule_id == rule.id)
+        .order_by(CodingRuleSegment.seq)
+        .all()
+    )
+    return {
+        "rule_id": rule.id,
+        "rule_name": rule.rule_name,
+        "desc_separator": rule.desc_separator or "",
+        "segments": [
+            {
+                "seq": s.seq,
+                "segment_type": s.segment_type,
+                "label": s.label,
+                "fixed_value": s.fixed_value,
+                "source_field": s.source_field,
+                "lookup_table": s.lookup_table,
+                "max_length": s.max_length,
+                "pad_char": s.pad_char,
+                "pad_position": s.pad_position,
+                "auto_scope": s.auto_scope,
+                "desc_seq": s.desc_seq,
+                "desc_prefix": s.desc_prefix,
+                "desc_suffix": s.desc_suffix,
+            }
+            for s in segments
+        ],
+    }
 
 
 def _get_desc_for_lang(row: CodingLookupRow, lang: str) -> str:

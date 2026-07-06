@@ -1,7 +1,7 @@
 from __future__ import annotations
 import datetime
 import re
-from typing import Optional
+from typing import Optional, Any
 from pydantic import BaseModel, Field, field_validator
 
 # Patterns for input validation
@@ -187,6 +187,10 @@ class ItemCreate(BaseModel):
     attributes: dict[str, str] = {}
 
 
+class ItemBatchCreate(BaseModel):
+    items: list[ItemCreate]
+
+
 class ItemUpdate(BaseModel):
     description: Optional[str] = None
     description_en: Optional[str] = None
@@ -220,6 +224,7 @@ class ItemResponse(BaseModel):
     created_at: Optional[datetime.datetime] = None
     attributes: dict[str, str] = {}
     editable_attrs: list[str] = []
+    locked_attrs: list[str] = []
     history: list[ItemHistoryResponse] = []
 
     class Config:
@@ -254,6 +259,168 @@ class TransitionResponse(BaseModel):
 
 class TransitionAction(BaseModel):
     comment: Optional[str] = None
+
+
+class WorkflowNodeFieldPermissionCreate(BaseModel):
+    attr_key: str = Field(pattern=r'^[a-zA-Z_][a-zA-Z0-9_]*$')
+    visible: bool = True
+    editable: bool = True
+    required: bool = False
+    lock_on_complete: bool = True
+
+
+class WorkflowNodeFieldPermissionResponse(WorkflowNodeFieldPermissionCreate):
+    id: int
+    node_id: int
+
+    class Config:
+        from_attributes = True
+
+
+class WorkflowNodeCreate(BaseModel):
+    node_key: str = Field(pattern=r'^[a-zA-Z_][a-zA-Z0-9_]*$')
+    name: str
+    node_type: str = Field(pattern=r'^(start|task|parallel_split|parallel_join|end)$')
+    completion_policy: str = Field(default="all", pattern=r'^(all|any|custom)$')
+    role_ids: list[int] = []
+    field_permissions: list[WorkflowNodeFieldPermissionCreate] = []
+    position_x: int = 0
+    position_y: int = 0
+    config: dict[str, Any] = {}
+
+
+class WorkflowNodeUpdate(BaseModel):
+    node_key: Optional[str] = Field(default=None, pattern=r'^[a-zA-Z_][a-zA-Z0-9_]*$')
+    name: Optional[str] = None
+    node_type: Optional[str] = Field(default=None, pattern=r'^(start|task|parallel_split|parallel_join|end)$')
+    completion_policy: Optional[str] = Field(default=None, pattern=r'^(all|any|custom)$')
+    role_ids: Optional[list[int]] = None
+    field_permissions: Optional[list[WorkflowNodeFieldPermissionCreate]] = None
+    position_x: Optional[int] = None
+    position_y: Optional[int] = None
+    config: Optional[dict[str, Any]] = None
+
+
+class WorkflowNodeResponse(BaseModel):
+    id: int
+    template_id: int
+    node_key: str
+    name: str
+    node_type: str
+    completion_policy: str
+    role_ids: list[int] = []
+    role_names: list[str] = []
+    field_permissions: list[WorkflowNodeFieldPermissionResponse] = []
+    position_x: int = 0
+    position_y: int = 0
+    config: dict[str, Any] = {}
+
+    class Config:
+        from_attributes = True
+
+
+class WorkflowEdgeCreate(BaseModel):
+    from_node_id: int
+    to_node_id: int
+    edge_type: str = Field(default="forward", pattern=r'^(forward|return)$')
+    condition: dict[str, Any] = {}
+
+
+class WorkflowEdgeResponse(BaseModel):
+    id: int
+    template_id: int
+    from_node_id: int
+    to_node_id: int
+    edge_type: str
+    condition: dict[str, Any] = {}
+
+    class Config:
+        from_attributes = True
+
+
+class WorkflowTemplateCreate(BaseModel):
+    name: str
+    description: Optional[str] = None
+
+
+class WorkflowTemplateUpdate(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+
+
+class WorkflowTemplateResponse(BaseModel):
+    id: int
+    name: str
+    description: Optional[str] = None
+    version: int
+    status: str
+    created_by: Optional[int] = None
+    created_at: Optional[datetime.datetime] = None
+    published_at: Optional[datetime.datetime] = None
+    nodes: list[WorkflowNodeResponse] = []
+    edges: list[WorkflowEdgeResponse] = []
+
+    class Config:
+        from_attributes = True
+
+
+class CategoryWorkflowBindingCreate(BaseModel):
+    category_id: int
+    workflow_template_id: int
+
+
+class CategoryWorkflowBindingResponse(BaseModel):
+    id: int
+    category_id: int
+    workflow_template_id: int
+    active: bool
+
+    class Config:
+        from_attributes = True
+
+
+class TaskResponse(BaseModel):
+    id: int
+    item_id: int
+    instance_id: int
+    node_id: int
+    node_name: Optional[str] = None
+    node_key: Optional[str] = None
+    role_id: Optional[int] = None
+    role_name: Optional[str] = None
+    status: str
+    editable_attrs: list[str] = []
+    required_attrs: list[str] = []
+    activated_at: Optional[datetime.datetime] = None
+    completed_at: Optional[datetime.datetime] = None
+
+    class Config:
+        from_attributes = True
+
+
+class WorkflowInstanceResponse(BaseModel):
+    id: int
+    item_id: int
+    template_id: int
+    template_version: int
+    status: str
+    tasks: list[TaskResponse] = []
+
+    class Config:
+        from_attributes = True
+
+
+class TaskAttributeUpdate(BaseModel):
+    attributes: dict[str, str]
+
+
+class CompleteTaskAction(BaseModel):
+    comment: Optional[str] = None
+
+
+class ReturnTaskAction(BaseModel):
+    target_task_id: int
+    reason: str
 
 
 # ─── Field Permission ──────────────────────────────────────────────
@@ -326,4 +493,11 @@ class ItemSearchResult(BaseModel):
 class ImportResult(BaseModel):
     total: int
     created: int
+    errors: list[str] = []
+
+
+class BatchCreateResult(BaseModel):
+    total: int
+    created: int
+    item_ids: list[int] = []
     errors: list[str] = []

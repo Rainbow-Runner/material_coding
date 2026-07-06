@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from app.database import init_db, SessionLocal
-from app.api import router, auth_router, role_router, cat_router, rule_router, lookup_router, item_router, wf_router, fp_router, prop_router
+from app.api import router, auth_router, role_router, cat_router, rule_router, lookup_router, item_router, wf_router, task_router, fp_router, prop_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -30,6 +30,8 @@ def run_migration():
         db.execute(text("UPDATE coding_lookup_rows SET description_value = display_value WHERE description_value IS NULL"))
         db.execute(text("ALTER TABLE coding_lookup_rows ADD COLUMN IF NOT EXISTS description_value_en VARCHAR(200)"))
         db.execute(text("ALTER TABLE items ADD COLUMN IF NOT EXISTS description_en TEXT"))
+        db.execute(text("ALTER TABLE items ADD COLUMN IF NOT EXISTS code_generation_snapshot JSONB NOT NULL DEFAULT '{}'::jsonb"))
+        db.execute(text("ALTER TABLE items ADD COLUMN IF NOT EXISTS locked_fields JSONB NOT NULL DEFAULT '{}'::jsonb"))
         db.execute(text("CREATE SEQUENCE IF NOT EXISTS item_internal_seq START 1"))
         db.execute(text("ALTER TABLE items ADD COLUMN IF NOT EXISTS internal_code VARCHAR(20)"))
 
@@ -49,16 +51,18 @@ def run_migration():
     # 旧 EAV 兼容 (幂等, 独立 try)
     try:
         db.execute(text("ALTER TABLE items ADD COLUMN IF NOT EXISTS attributes JSONB NOT NULL DEFAULT '{}'::jsonb"))
-        db.execute(text("""
-            UPDATE items i
-            SET attributes = (
-                SELECT COALESCE(jsonb_object_agg(ia.attr_key, ia.attr_value), '{}'::jsonb)
-                FROM item_attributes ia
-                WHERE ia.item_id = i.id
-            )
-            WHERE EXISTS (SELECT 1 FROM item_attributes WHERE item_id = i.id)
-        """))
-        db.execute(text("DROP TABLE IF EXISTS item_attributes CASCADE"))
+        has_eav = db.execute(text("SELECT to_regclass('public.item_attributes')")).scalar()
+        if has_eav:
+            db.execute(text("""
+                UPDATE items i
+                SET attributes = (
+                    SELECT COALESCE(jsonb_object_agg(ia.attr_key, ia.attr_value), '{}'::jsonb)
+                    FROM item_attributes ia
+                    WHERE ia.item_id = i.id
+                )
+                WHERE EXISTS (SELECT 1 FROM item_attributes WHERE item_id = i.id)
+            """))
+            db.execute(text("DROP TABLE IF EXISTS item_attributes CASCADE"))
         db.commit()
         logger.info("数据库迁移完成: item_attributes → items.attributes (JSONB)")
     except Exception as e:
@@ -76,6 +80,8 @@ def seed_demo_data():
         CodingLookupTable, CodingLookupRow,
         FieldPermission, WorkflowTransition,
         PropertyDef,
+        WorkflowTemplate, CategoryWorkflowBinding, WorkflowNode,
+        WorkflowNodeRole, WorkflowEdge, WorkflowNodeFieldPermission,
     )
     from app.auth import hash_password
     import csv, os, re
@@ -119,6 +125,10 @@ def seed_demo_data():
 
         # ── 角色 (幂等: 仅追加不存在的) ──
         all_roles_data = [
+            ("admin", "系统管理员", 1),
+            ("coding_admin", "编码管理员", 2),
+            ("workflow_admin", "流程管理员", 3),
+            ("user_admin", "用户管理员", 4),
             ("engineering", "工程部", 10),
             ("qc", "质检部", 20),
             ("warehouse", "仓储部", 30),
@@ -180,6 +190,10 @@ def seed_demo_data():
             ("log1", "logistics"),
             ("pmc1", "pmc"),
             ("proj1", "project"),
+            ("admin", "admin"),
+            ("admin", "coding_admin"),
+            ("admin", "workflow_admin"),
+            ("admin", "user_admin"),
             ("admin", "engineering"),
             ("admin", "qc"),
             ("admin", "warehouse"),
@@ -337,6 +351,89 @@ def seed_demo_data():
                     role_id=roles[rname].id,
                 ))
 
+        # ── 默认可配置流程模板: 工程 -> 并行(质检/仓储/采购), 采购 -> 财务, 汇聚 -> 项目 -> 完成 ──
+        default_template = db.query(WorkflowTemplate).filter(WorkflowTemplate.name == "默认物料属性流程").first()
+        if not default_template:
+            default_template = WorkflowTemplate(
+                name="默认物料属性流程",
+                description="工程确认后并行质检、仓储、采购；采购完成后财务处理；全部汇聚后项目批准。",
+                version=1,
+                status="published",
+                created_by=users["admin"].id,
+            )
+            db.add(default_template)
+            db.flush()
+
+            def add_node(key, name, node_type, role_names=None, fields=None, completion_policy="all", x=0, y=0):
+                node = WorkflowNode(
+                    template_id=default_template.id,
+                    node_key=key,
+                    name=name,
+                    node_type=node_type,
+                    completion_policy=completion_policy,
+                    position_x=x,
+                    position_y=y,
+                )
+                db.add(node)
+                db.flush()
+                for role_name in role_names or []:
+                    db.add(WorkflowNodeRole(node_id=node.id, role_id=roles[role_name].id))
+                for field in fields or []:
+                    db.add(WorkflowNodeFieldPermission(
+                        node_id=node.id,
+                        attr_key=field,
+                        visible=True,
+                        editable=True,
+                        required=True,
+                        lock_on_complete=True,
+                    ))
+                return node
+
+            n_start = add_node("start", "开始", "start", x=0, y=0)
+            n_engineering = add_node(
+                "engineering", "工程属性确认", "task",
+                ["engineering"], ["flange_type", "dn", "pressure"], x=180, y=0,
+            )
+            n_split = add_node("parallel_attributes", "并行属性处理", "parallel_split", x=360, y=0)
+            n_qc = add_node("qc", "质检属性确认", "task", ["qc"], ["seal_face"], x=540, y=-120)
+            n_warehouse = add_node("warehouse", "仓储属性确认", "task", ["warehouse"], ["storage_location"], x=540, y=0)
+            n_purchase = add_node("purchase", "采购属性确认", "task", ["purchase"], ["material"], x=540, y=120)
+            n_finance = add_node("finance", "财务属性确认", "task", ["finance"], ["valuation_class"], x=720, y=120)
+            n_join = add_node("join_attributes", "属性汇聚", "parallel_join", completion_policy="all", x=900, y=0)
+            n_project = add_node("project", "项目批准", "task", ["project"], ["project_code"], x=1080, y=0)
+            n_end = add_node("approved", "完成", "end", x=1260, y=0)
+
+            for from_node, to_node in [
+                (n_start, n_engineering),
+                (n_engineering, n_split),
+                (n_split, n_qc),
+                (n_split, n_warehouse),
+                (n_split, n_purchase),
+                (n_purchase, n_finance),
+                (n_qc, n_join),
+                (n_warehouse, n_join),
+                (n_finance, n_join),
+                (n_join, n_project),
+                (n_project, n_end),
+            ]:
+                db.add(WorkflowEdge(
+                    template_id=default_template.id,
+                    from_node_id=from_node.id,
+                    to_node_id=to_node.id,
+                    edge_type="forward",
+                ))
+
+        existing_binding = db.query(CategoryWorkflowBinding).filter(
+            CategoryWorkflowBinding.category_id == cat.id,
+            CategoryWorkflowBinding.active == True,
+        ).first()
+        if not existing_binding and default_template:
+            db.add(CategoryWorkflowBinding(
+                category_id=cat.id,
+                workflow_template_id=default_template.id,
+                active=True,
+            ))
+
         db.commit()
         logger.info("种子数据初始化完成")
         print("=" * 50)
@@ -385,6 +482,7 @@ app.include_router(rule_router, prefix="/api")
 app.include_router(lookup_router, prefix="/api")
 app.include_router(item_router, prefix="/api")
 app.include_router(wf_router, prefix="/api")
+app.include_router(task_router, prefix="/api")
 app.include_router(fp_router, prefix="/api")
 app.include_router(prop_router, prefix="/api")
 app.include_router(router, prefix="/api")
@@ -395,10 +493,12 @@ def health():
     return {"status": "ok", "app": "物料编码管理系统"}
 
 
-# 静态文件服务 (前端 SPA)
-static_dir = os.path.join(os.path.dirname(__file__), '..', 'static')
+# 静态文件服务 (前端 SPA): 本地开发优先使用 Vite 构建产物，容器内回退到 /app/static。
+frontend_dist_dir = os.path.join(os.path.dirname(__file__), '..', 'frontend', 'dist')
+static_dir = frontend_dist_dir if os.path.exists(frontend_dist_dir) else os.path.join(os.path.dirname(__file__), '..', 'static')
 if os.path.exists(static_dir):
     app.mount('/assets', StaticFiles(directory=os.path.join(static_dir, 'assets')), name='assets')
+    app.mount('/coding/assets', StaticFiles(directory=os.path.join(static_dir, 'assets')), name='coding-assets')
     index_path = os.path.join(static_dir, 'index.html')
 
     @app.get('/{full_path:path}', include_in_schema=False)
@@ -406,6 +506,9 @@ if os.path.exists(static_dir):
         if full_path.startswith('api/') or full_path == 'health':
             from fastapi.responses import JSONResponse
             return JSONResponse({'error': 'Not found'}, status_code=404)
+        if full_path == 'coding' or full_path.startswith('coding/'):
+            if os.path.exists(index_path):
+                return FileResponse(index_path, media_type='text/html')
         if os.path.exists(index_path):
             return FileResponse(index_path, media_type='text/html')
         return JSONResponse({'error': 'Not found'}, status_code=404)
