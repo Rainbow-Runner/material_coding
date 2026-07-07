@@ -89,6 +89,10 @@
                   <button class="btn btn-sm btn-danger" @click="deleteSelectedEdge" :disabled="readonly || !selectedEdge">删除连线</button>
                 </div>
               </div>
+              <div v-if="readonly" class="readonly-notice">
+                <span>当前模板已发布，节点、端点和连线不可直接修改。</span>
+                <button class="btn btn-sm btn-secondary" @click="cloneTemplate">复制新版本后编辑</button>
+              </div>
 
               <VueFlow
                 class="workflow-canvas"
@@ -97,12 +101,28 @@
                 :nodes-draggable="!readonly"
                 :nodes-connectable="!readonly"
                 :elements-selectable="true"
+                :connection-line-type="ConnectionLineType.Step"
                 fit-view-on-init
                 @node-click="handleNodeClick"
                 @node-drag-stop="handleNodeDragStop"
                 @connect="handleConnect"
                 @edge-click="handleEdgeClick"
-              />
+              >
+                <template #node-workflow="{ data }">
+                  <div class="workflow-node-body" :class="`node-${data.node.node_type}`">
+                    <Handle
+                      v-for="handle in nodeHandles(data.node)"
+                      :id="handle.id"
+                      :key="handle.id"
+                      :type="handle.type"
+                      :position="handle.position"
+                      :class="['flow-handle', `handle-${handle.id}`]"
+                    />
+                    <div class="node-title">{{ data.node.name }}</div>
+                    <div class="node-meta">{{ nodeTypeLabel(data.node) }}</div>
+                  </div>
+                </template>
+              </VueFlow>
             </div>
 
             <aside class="card detail-panel">
@@ -150,15 +170,67 @@
                 </div>
                 <div class="form-group">
                   <label>执行角色</label>
-                  <select v-model="nodeForm.role_ids" class="form-control" multiple :disabled="readonly || nodeForm.node_type !== 'task'">
-                    <option v-for="role in roles" :key="role.id" :value="role.id">{{ role.label }}</option>
-                  </select>
+                  <div class="check-list" :class="{ disabled: readonly || nodeForm.node_type !== 'task' }">
+                    <label v-for="role in roles" :key="role.id" class="check-row">
+                      <input
+                        type="checkbox"
+                        :value="role.id"
+                        :checked="nodeForm.role_ids.includes(role.id)"
+                        :disabled="readonly || nodeForm.node_type !== 'task'"
+                        @change="toggleRole(role.id)"
+                      />
+                      <span>{{ role.label }}</span>
+                    </label>
+                    <div v-if="!roles.length" class="text-muted">暂无角色</div>
+                  </div>
                 </div>
                 <div class="form-group">
                   <label>字段权限</label>
-                  <select v-model="nodeForm.attr_keys" class="form-control" multiple :disabled="readonly || nodeForm.node_type !== 'task'">
-                    <option v-for="prop in props" :key="prop.column_name" :value="prop.column_name">{{ prop.display_name }}</option>
-                  </select>
+                  <div class="field-permission-list" :class="{ disabled: readonly || nodeForm.node_type !== 'task' }">
+                    <div class="field-permission-head">
+                      <span>字段</span>
+                      <span>可见</span>
+                      <span>编辑</span>
+                      <span>必填</span>
+                      <span>锁定</span>
+                    </div>
+                    <div v-for="prop in props" :key="prop.column_name" class="field-permission-row">
+                      <label class="field-name">
+                        <input
+                          type="checkbox"
+                          :checked="Boolean(nodeForm.field_permissions[prop.column_name]?.visible)"
+                          :disabled="readonly || nodeForm.node_type !== 'task'"
+                          @change="toggleFieldPermission(prop.column_name, 'visible')"
+                        />
+                        <span>{{ prop.display_name }}</span>
+                      </label>
+                      <input
+                        type="checkbox"
+                        :checked="Boolean(nodeForm.field_permissions[prop.column_name]?.visible)"
+                        :disabled="readonly || nodeForm.node_type !== 'task'"
+                        @change="toggleFieldPermission(prop.column_name, 'visible')"
+                      />
+                      <input
+                        type="checkbox"
+                        :checked="Boolean(nodeForm.field_permissions[prop.column_name]?.editable)"
+                        :disabled="readonly || nodeForm.node_type !== 'task'"
+                        @change="toggleFieldPermission(prop.column_name, 'editable')"
+                      />
+                      <input
+                        type="checkbox"
+                        :checked="Boolean(nodeForm.field_permissions[prop.column_name]?.required)"
+                        :disabled="readonly || nodeForm.node_type !== 'task'"
+                        @change="toggleFieldPermission(prop.column_name, 'required')"
+                      />
+                      <input
+                        type="checkbox"
+                        :checked="Boolean(nodeForm.field_permissions[prop.column_name]?.lock_on_complete)"
+                        :disabled="readonly || nodeForm.node_type !== 'task'"
+                        @change="toggleFieldPermission(prop.column_name, 'lock_on_complete')"
+                      />
+                    </div>
+                    <div v-if="!props.length" class="text-muted">暂无字段定义</div>
+                  </div>
                 </div>
                 <div class="flex gap-2" style="justify-content:flex-end">
                   <button class="btn btn-danger" @click="deleteCurrentNode" :disabled="readonly || !editingNodeId">删除节点</button>
@@ -195,7 +267,7 @@
 
 <script setup>
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
-import { MarkerType, VueFlow, useVueFlow } from '@vue-flow/core'
+import { ConnectionLineType, Handle, MarkerType, Position, VueFlow, useVueFlow } from '@vue-flow/core'
 import '@vue-flow/core/dist/style.css'
 import '@vue-flow/core/dist/theme-default.css'
 import api from '../api.js'
@@ -217,7 +289,7 @@ const nodeForm = reactive({
   node_type: 'task',
   completion_policy: 'all',
   role_ids: [],
-  attr_keys: [],
+  field_permissions: {},
   position_x: 0,
   position_y: 0,
 })
@@ -230,7 +302,7 @@ const flowNodes = computed(() => {
     const position = nodePosition(node, index)
     return {
       id: String(node.id),
-      label: nodeLabel(node),
+      type: 'workflow',
       position,
       class: `workflow-node node-${node.node_type}`,
       data: { node },
@@ -245,10 +317,14 @@ const flowEdges = computed(() => {
     id: String(edge.id),
     source: String(edge.from_node_id),
     target: String(edge.to_node_id),
+    sourceHandle: edgeSourceHandle(edge),
+    targetHandle: edgeTargetHandle(edge),
+    type: 'step',
     label: edge.edge_type === 'return' ? '退回' : '',
     animated: edge.edge_type === 'return',
     markerEnd: { type: MarkerType.ArrowClosed },
     class: `workflow-edge edge-${edge.edge_type}`,
+    pathOptions: { offset: edge.edge_type === 'return' ? 42 : 28 },
     data: { edge },
   }))
 })
@@ -317,7 +393,7 @@ function resetNodeForm() {
   nodeForm.node_type = 'task'
   nodeForm.completion_policy = 'all'
   nodeForm.role_ids = []
-  nodeForm.attr_keys = []
+  nodeForm.field_permissions = {}
   nodeForm.position_x = nextNodePosition().x
   nodeForm.position_y = nextNodePosition().y
   editingNodeId.value = null
@@ -328,12 +404,14 @@ function nodePayload() {
     alert('请填写节点键和名称')
     return null
   }
-  const field_permissions = nodeForm.attr_keys.map(attr_key => ({
+  const field_permissions = Object.entries(nodeForm.field_permissions)
+    .filter(([, permission]) => permission.visible || permission.editable || permission.required || permission.lock_on_complete)
+    .map(([attr_key, permission]) => ({
     attr_key,
-    visible: true,
-    editable: true,
-    required: true,
-    lock_on_complete: true,
+    visible: Boolean(permission.visible || permission.editable || permission.required),
+    editable: Boolean(permission.editable),
+    required: Boolean(permission.required),
+    lock_on_complete: Boolean(permission.lock_on_complete),
   }))
   return {
     node_key: nodeForm.node_key,
@@ -350,16 +428,24 @@ function nodePayload() {
 async function saveNode() {
   const payload = nodePayload()
   if (!payload) return
-  if (editingNodeId.value) {
-    await api.put(`/workflow/nodes/${editingNodeId.value}`, payload)
-  } else {
-    await api.post(`/workflow/templates/${selected.value.id}/nodes`, payload)
+  try {
+    if (editingNodeId.value) {
+      await api.put(`/workflow/nodes/${editingNodeId.value}`, payload)
+    } else {
+      await api.post(`/workflow/templates/${selected.value.id}/nodes`, payload)
+    }
+    await fetchAll(selected.value.id)
+    resetNodeForm()
+  } catch (err) {
+    alert(`保存节点失败：${requestError(err)}`)
   }
-  await fetchAll(selected.value.id)
-  resetNodeForm()
 }
 
 async function createNodeFromCanvas() {
+  if (readonly.value) {
+    alert('已发布模板不能直接新增节点，请复制新版本后编辑')
+    return
+  }
   const type = quickNodeType.value
   const name = prompt('节点名称')
   if (!name) return
@@ -376,10 +462,14 @@ async function createNodeFromCanvas() {
     position_x: pos.x,
     position_y: pos.y,
   }
-  const res = await api.post(`/workflow/templates/${selected.value.id}/nodes`, payload)
-  await fetchAll(selected.value.id)
-  const created = selected.value?.nodes?.find(n => n.id === res.data.id)
-  if (created) editNode(created)
+  try {
+    const res = await api.post(`/workflow/templates/${selected.value.id}/nodes`, payload)
+    await fetchAll(selected.value.id)
+    const created = selected.value?.nodes?.find(n => n.id === res.data.id)
+    if (created) editNode(created)
+  } catch (err) {
+    alert(`新增节点失败：${requestError(err)}`)
+  }
 }
 
 function editNode(node) {
@@ -389,9 +479,54 @@ function editNode(node) {
   nodeForm.node_type = node.node_type
   nodeForm.completion_policy = node.completion_policy
   nodeForm.role_ids = [...(node.role_ids || [])]
-  nodeForm.attr_keys = (node.field_permissions || []).map(fp => fp.attr_key)
+  nodeForm.field_permissions = {}
+  for (const fp of node.field_permissions || []) {
+    nodeForm.field_permissions[fp.attr_key] = {
+      visible: Boolean(fp.visible),
+      editable: Boolean(fp.editable),
+      required: Boolean(fp.required),
+      lock_on_complete: Boolean(fp.lock_on_complete),
+    }
+  }
   nodeForm.position_x = node.position_x || 0
   nodeForm.position_y = node.position_y || 0
+}
+
+function toggleRole(roleId) {
+  const id = Number(roleId)
+  if (nodeForm.role_ids.includes(id)) {
+    nodeForm.role_ids = nodeForm.role_ids.filter(item => item !== id)
+  } else {
+    nodeForm.role_ids = [...nodeForm.role_ids, id]
+  }
+}
+
+function ensureFieldPermission(attrKey) {
+  if (!nodeForm.field_permissions[attrKey]) {
+    nodeForm.field_permissions[attrKey] = {
+      visible: false,
+      editable: false,
+      required: false,
+      lock_on_complete: false,
+    }
+  }
+  return nodeForm.field_permissions[attrKey]
+}
+
+function toggleFieldPermission(attrKey, key) {
+  const permission = ensureFieldPermission(attrKey)
+  permission[key] = !permission[key]
+  if (['editable', 'required'].includes(key) && permission[key]) {
+    permission.visible = true
+  }
+  if (key === 'visible' && !permission.visible) {
+    permission.editable = false
+    permission.required = false
+    permission.lock_on_complete = false
+  }
+  if (key === 'lock_on_complete' && permission.lock_on_complete) {
+    permission.visible = true
+  }
 }
 
 async function deleteCurrentNode() {
@@ -402,9 +537,13 @@ async function deleteCurrentNode() {
 
 async function deleteNode(node) {
   if (!confirm(`删除节点 ${node.name}？`)) return
-  await api.delete(`/workflow/nodes/${node.id}`)
-  await fetchAll(selected.value.id)
-  resetNodeForm()
+  try {
+    await api.delete(`/workflow/nodes/${node.id}`)
+    await fetchAll(selected.value.id)
+    resetNodeForm()
+  } catch (err) {
+    alert(`删除节点失败：${requestError(err)}`)
+  }
 }
 
 async function handleConnect(connection) {
@@ -419,13 +558,17 @@ async function handleConnect(connection) {
     edge.edge_type === 'forward'
   )
   if (exists) return
-  await api.post(`/workflow/templates/${selected.value.id}/edges`, {
-    from_node_id: Number(connection.source),
-    to_node_id: Number(connection.target),
-    edge_type: 'forward',
-    condition: {},
-  })
-  await fetchAll(selected.value.id)
+  try {
+    await api.post(`/workflow/templates/${selected.value.id}/edges`, {
+      from_node_id: Number(connection.source),
+      to_node_id: Number(connection.target),
+      edge_type: 'forward',
+      condition: {},
+    })
+    await fetchAll(selected.value.id)
+  } catch (err) {
+    alert(`新增连线失败：${requestError(err)}`)
+  }
 }
 
 async function handleNodeDragStop(event) {
@@ -455,19 +598,27 @@ async function deleteSelectedEdge() {
 
 async function deleteEdge(edge) {
   if (!confirm('删除该连线？')) return
-  await api.delete(`/workflow/edges/${edge.id}`)
-  selectedEdge.value = null
-  await fetchAll(selected.value.id)
+  try {
+    await api.delete(`/workflow/edges/${edge.id}`)
+    selectedEdge.value = null
+    await fetchAll(selected.value.id)
+  } catch (err) {
+    alert(`删除连线失败：${requestError(err)}`)
+  }
 }
 
 async function autoLayout() {
   if (readonly.value) return
   const layout = buildLayeredLayout()
-  await Promise.all(layout.map(({ id, x, y }) => api.put(`/workflow/nodes/${id}`, {
-    position_x: x,
-    position_y: y,
-  })))
-  await fetchAll(selected.value.id)
+  try {
+    await Promise.all(layout.map(({ id, x, y }) => api.put(`/workflow/nodes/${id}`, {
+      position_x: x,
+      position_y: y,
+    })))
+    await fetchAll(selected.value.id)
+  } catch (err) {
+    alert(`自动排列失败：${requestError(err)}`)
+  }
 }
 
 function buildLayeredLayout() {
@@ -542,15 +693,70 @@ function nodeName(id) {
   return selected.value?.nodes?.find(n => n.id === id)?.name || id
 }
 
-function nodeLabel(node) {
-  const typeLabel = {
+function nodeTypeLabel(node) {
+  return {
     start: '开始',
     task: '任务',
     parallel_split: '拆分',
     parallel_join: `汇聚:${node.completion_policy}`,
     end: '结束',
   }[node.node_type] || node.node_type
-  return `${node.name}\n${typeLabel}`
+}
+
+function nodeHandles(node) {
+  const handles = []
+  const add = (id, type, position) => handles.push({ id, type, position })
+  if (node.node_type !== 'start') {
+    add('in-left', 'target', Position.Left)
+  }
+  if (!['start', 'end'].includes(node.node_type)) {
+    add('in-top', 'target', Position.Top)
+    add('in-bottom', 'target', Position.Bottom)
+  }
+  if (node.node_type !== 'end') {
+    add('out-right', 'source', Position.Right)
+  }
+  if (!['start', 'end'].includes(node.node_type)) {
+    add('out-top', 'source', Position.Top)
+    add('out-bottom', 'source', Position.Bottom)
+  }
+  return handles
+}
+
+function edgeSourceHandle(edge) {
+  const from = selected.value?.nodes?.find(n => n.id === edge.from_node_id)
+  const to = selected.value?.nodes?.find(n => n.id === edge.to_node_id)
+  if (edge.edge_type === 'return') {
+    return shouldRouteAbove(from, to) ? 'out-top' : 'out-bottom'
+  }
+  if (from?.node_type === 'parallel_split') {
+    return isTargetBelow(from, to) ? 'out-bottom' : 'out-right'
+  }
+  return 'out-right'
+}
+
+function edgeTargetHandle(edge) {
+  const from = selected.value?.nodes?.find(n => n.id === edge.from_node_id)
+  const to = selected.value?.nodes?.find(n => n.id === edge.to_node_id)
+  if (edge.edge_type === 'return') {
+    return shouldRouteAbove(from, to) ? 'in-top' : 'in-bottom'
+  }
+  if (to?.node_type === 'parallel_join') {
+    return isTargetBelow(from, to) ? 'in-top' : 'in-left'
+  }
+  return 'in-left'
+}
+
+function isTargetBelow(from, to) {
+  return Number(to?.position_y || 0) > Number(from?.position_y || 0) + 40
+}
+
+function shouldRouteAbove(from, to) {
+  return Number(to?.position_y || 0) <= Number(from?.position_y || 0)
+}
+
+function requestError(err) {
+  return err?.response?.data?.detail || err?.message || '未知错误'
 }
 
 onMounted(fetchAll)
@@ -589,6 +795,17 @@ onMounted(fetchAll)
 .canvas-hint { font-size:12px; color:var(--gray-400); margin-top:2px; }
 .canvas-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; justify-content:flex-end; }
 .form-control.compact { width:120px; height:30px; padding:4px 8px; font-size:12px; }
+.readonly-notice {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  padding:10px 14px;
+  border-bottom:1px solid #f0dba4;
+  background:#fff9e8;
+  color:#8a6514;
+  font-size:12px;
+}
 .workflow-canvas {
   height:620px;
   background:
@@ -599,29 +816,124 @@ onMounted(fetchAll)
 }
 .detail-panel { position:sticky; top:16px; }
 .detail-panel .form-group { margin-bottom:12px; }
-select[multiple] { min-height:96px; }
+.check-list {
+  max-height:150px;
+  overflow:auto;
+  border:1px solid var(--gray-200);
+  border-radius:var(--radius);
+  background:#fff;
+  padding:6px;
+}
+.check-row {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  min-height:28px;
+  padding:4px 6px;
+  border-radius:4px;
+  cursor:pointer;
+  font-size:13px;
+}
+.check-row:hover { background:var(--gray-50); }
+.check-row input { flex:0 0 auto; }
+.field-permission-list {
+  max-height:260px;
+  overflow:auto;
+  border:1px solid var(--gray-200);
+  border-radius:var(--radius);
+  background:#fff;
+}
+.field-permission-head,
+.field-permission-row {
+  display:grid;
+  grid-template-columns:minmax(118px, 1fr) 42px 42px 42px 42px;
+  align-items:center;
+  gap:4px;
+}
+.field-permission-head {
+  position:sticky;
+  top:0;
+  z-index:1;
+  min-height:30px;
+  padding:0 8px;
+  background:var(--gray-50);
+  border-bottom:1px solid var(--gray-200);
+  color:var(--gray-400);
+  font-size:11px;
+  font-weight:600;
+}
+.field-permission-row {
+  min-height:34px;
+  padding:4px 8px;
+  border-bottom:1px solid var(--gray-100);
+}
+.field-permission-row:last-child { border-bottom:none; }
+.field-permission-row:hover { background:var(--gray-50); }
+.field-name {
+  display:flex;
+  align-items:center;
+  gap:6px;
+  min-width:0;
+  cursor:pointer;
+  font-size:12px;
+}
+.field-name span {
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.field-permission-row > input,
+.field-permission-head > span:not(:first-child) {
+  justify-self:center;
+}
+.check-list.disabled,
+.field-permission-list.disabled {
+  opacity:.65;
+  background:var(--gray-50);
+}
 .edge-card { margin-top:16px; }
 tr.selected td { background:var(--primary-light); }
 
 :deep(.workflow-node) {
+  border:none;
+  background:transparent;
+  box-shadow:none;
+}
+:deep(.workflow-node.selected) {
+  box-shadow:none;
+}
+:deep(.workflow-node.selected .workflow-node-body) {
+  border-color:var(--primary);
+  box-shadow:0 0 0 3px rgba(36,144,239,.18);
+}
+:deep(.workflow-node-body) {
+  position:relative;
   width:154px;
-  min-height:58px;
+  min-height:62px;
   border:1px solid #cdd0d5;
   border-radius:8px;
   background:#fff;
   color:var(--gray-700);
   box-shadow:var(--shadow-sm);
-  font-size:12px;
-  font-weight:600;
-  white-space:pre-line;
   display:flex;
+  flex-direction:column;
   align-items:center;
   justify-content:center;
   text-align:center;
+  padding:10px 12px;
 }
-:deep(.workflow-node.selected) {
-  border-color:var(--primary);
-  box-shadow:0 0 0 3px rgba(36,144,239,.18);
+:deep(.node-title) {
+  max-width:128px;
+  font-size:12px;
+  font-weight:600;
+  line-height:1.3;
+  overflow-wrap:anywhere;
+}
+:deep(.node-meta) {
+  margin-top:3px;
+  font-size:11px;
+  color:var(--gray-400);
+  line-height:1.2;
 }
 :deep(.node-start),
 :deep(.node-end) {
@@ -642,12 +954,51 @@ tr.selected td { background:var(--primary-light); }
   background:#fff9e8;
   border-color:#e6c36a;
 }
+:deep(.flow-handle) {
+  width:9px;
+  height:9px;
+  border:2px solid #fff;
+  background:#6c7278;
+  box-shadow:0 0 0 1px rgba(76,81,87,.2);
+}
+:deep(.flow-handle:hover) {
+  background:var(--primary);
+}
+:deep(.handle-out-right) {
+  right:-5px;
+}
+:deep(.handle-in-left) {
+  left:-5px;
+}
+:deep(.handle-in-top) {
+  top:-5px;
+  left:42%;
+}
+:deep(.handle-out-top) {
+  top:-5px;
+  left:58%;
+}
+:deep(.handle-in-bottom) {
+  bottom:-5px;
+  left:42%;
+}
+:deep(.handle-out-bottom) {
+  bottom:-5px;
+  left:58%;
+}
+:deep(.vue-flow__connection-path) {
+  stroke:var(--primary);
+  stroke-width:2;
+}
 :deep(.edge-return path) {
   stroke:#e85555;
   stroke-dasharray:6 4;
 }
 :deep(.edge-forward path) {
   stroke:#6c7278;
+}
+:deep(.workflow-edge path) {
+  stroke-width:2;
 }
 :deep(.vue-flow__edge.selected path) {
   stroke:var(--primary);
