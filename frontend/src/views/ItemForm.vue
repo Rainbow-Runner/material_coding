@@ -29,7 +29,7 @@
       </div>
     </div>
 
-    <div v-if="form.category_id && codingRule">
+    <template v-if="!editing && form.category_id && codingRule">
       <div class="card" style="margin-bottom:16px">
         <div class="card-header"><h3>编码规则预览</h3></div>
         <div class="card-body">
@@ -62,11 +62,11 @@
                 <span v-if="attr.locked" style="color:#bf3c3c;font-size:11px;margin-left:4px">(已锁定)</span>
                 <span v-if="!attr.editable" style="color:var(--gray-400);font-size:11px;margin-left:4px">(只读)</span>
               </label>
-              <select v-if="attr.type === 'select'" v-model="form.attributes[attr.key]" class="form-control" :disabled="!attr.editable" @change="previewCodeAction">
+              <select v-if="attr.type === 'select'" v-model="form.coding_attributes[attr.key]" class="form-control" :disabled="!attr.editable" @change="previewCodeAction">
                 <option value="">请选择</option>
                 <option v-for="opt in attr.options" :key="opt" :value="opt">{{ opt }}</option>
               </select>
-              <input v-else v-model="form.attributes[attr.key]" class="form-control" :disabled="!attr.editable" @input="previewCodeAction" :placeholder="'请输入' + attr.label" />
+              <input v-else v-model="form.coding_attributes[attr.key]" class="form-control" :disabled="!attr.editable" @input="previewCodeAction" :placeholder="'请输入' + attr.label" />
               <div v-if="segmentHelp[attr.key]" style="font-size:11px;color:var(--gray-400);margin-top:2px">
                 ↳ 编码段：{{ segmentHelp[attr.key] }}
               </div>
@@ -106,15 +106,33 @@
         </div>
       </div>
 
-      <div class="flex gap-2" style="justify-content:flex-end">
-        <button class="btn btn-secondary" @click="$router.push('/items')">取消</button>
-        <button class="btn btn-secondary" v-if="taskId" @click="completeTask" :disabled="saving">
-          完成任务
-        </button>
-        <button class="btn btn-primary" @click="saveItem" :disabled="saving">
-          {{ saving ? '保存中...' : (editing ? '保存属性' : '创建物料') }}
-        </button>
+    </template>
+
+    <div v-if="editing" class="card" style="margin-bottom:16px">
+      <div class="card-header"><h3>业务属性填写</h3></div>
+      <div class="card-body">
+        <div v-if="!attributeGroups.length" class="text-muted" style="font-size:13px">当前任务没有可编辑业务字段</div>
+        <div class="form-row" v-for="(group, gi) in attributeGroups" :key="gi">
+          <div class="form-group" v-for="attr in group" :key="attr.key" :style="{flex:1}">
+            <label>{{ attr.label }}
+              <span v-if="attr.required" style="color:#e85555">*</span>
+              <span v-if="attr.locked" style="color:#bf3c3c;font-size:11px;margin-left:4px">(已锁定)</span>
+              <span v-if="!attr.editable" style="color:var(--gray-400);font-size:11px;margin-left:4px">(只读)</span>
+            </label>
+            <input v-model="form.attributes[attr.key]" class="form-control" :disabled="!attr.editable" :placeholder="'请输入' + attr.label" />
+          </div>
+        </div>
       </div>
+    </div>
+
+    <div class="flex gap-2" style="justify-content:flex-end">
+      <button class="btn btn-secondary" @click="$router.push('/items')">取消</button>
+      <button class="btn btn-secondary" v-if="taskId" @click="completeTask" :disabled="saving">
+        完成任务
+      </button>
+      <button class="btn btn-primary" @click="saveItem" :disabled="saving || (!editing && !previewCode)">
+        {{ saving ? '保存中...' : (editing ? '保存属性' : '创建物料') }}
+      </button>
     </div>
   </div>
 </template>
@@ -148,6 +166,7 @@ const form = reactive({
   category_id: '',
   description: '',
   description_en: '',
+  coding_attributes: {},
   attributes: {},
 })
 
@@ -218,7 +237,7 @@ function getFieldDef(seg) {
 function segmentPreview(seg) {
   if (seg.segment_type === 'fixed') return seg.fixed_value
   const key = seg.source_field || seg.label
-  const val = form.attributes[key]
+  const val = form.coding_attributes[key]
   if (!val) return seg.segment_type === 'lookup' ? 'XX' : '?'.repeat(seg.max_length || 2)
   if (seg.segment_type === 'lookup') {
     const tbl = lookups.value[seg.lookup_table] || []
@@ -234,7 +253,7 @@ function segmentPreview(seg) {
 async function previewCodeAction() {
   if (!form.category_id) return
   try {
-    const res = await api.post('/items/preview-code', { category_id: form.category_id, attributes: form.attributes })
+    const res = await api.post('/items/preview-code', { category_id: form.category_id, coding_attributes: form.coding_attributes })
     previewCode.value = res.data.item_code
     previewDescription.value = res.data.description || ''
     previewDescriptionEn.value = res.data.description_en || ''
@@ -242,7 +261,7 @@ async function previewCodeAction() {
 }
 
 async function onCategoryChange(resetAttrs = true) {
-  if (resetAttrs) form.attributes = {}
+  if (resetAttrs) form.coding_attributes = {}
   previewCode.value = ''
   if (!form.category_id) { codingRule.value = null; return }
   const [ruleRes, lookRes] = await Promise.all([
@@ -261,7 +280,8 @@ async function onCategoryChange(resetAttrs = true) {
 async function saveItem() {
   saving.value = true; error.value = ''
   const attrs = {}
-  for (const [k, v] of Object.entries(form.attributes)) {
+  const sourceAttrs = editing.value ? form.attributes : form.coding_attributes
+  for (const [k, v] of Object.entries(sourceAttrs)) {
     if (v) attrs[k] = v
   }
 
@@ -277,7 +297,7 @@ async function saveItem() {
         category_id: form.category_id,
         description: form.description,
         description_en: form.description_en,
-        attributes: attrs,
+        coding_attributes: attrs,
       })
       router.push(`/items/${res.data.id}`)
       return
@@ -329,7 +349,6 @@ onMounted(async () => {
     if (taskId) {
       activeTask.value = (await api.get(`/workflow/tasks/${taskId}`)).data
     }
-    await onCategoryChange(false)
   }
 })
 </script>

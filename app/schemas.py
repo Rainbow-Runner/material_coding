@@ -184,6 +184,7 @@ class ItemCreate(BaseModel):
     category_id: int
     description: Optional[str] = None
     description_en: Optional[str] = None
+    coding_attributes: Optional[dict[str, str]] = None
     attributes: dict[str, str] = {}
 
 
@@ -223,6 +224,7 @@ class ItemResponse(BaseModel):
     creator_name: Optional[str] = None
     created_at: Optional[datetime.datetime] = None
     attributes: dict[str, str] = {}
+    code_generation_snapshot: dict[str, Any] = {}
     editable_attrs: list[str] = []
     locked_attrs: list[str] = []
     history: list[ItemHistoryResponse] = []
@@ -232,7 +234,8 @@ class ItemResponse(BaseModel):
 
 class ItemPreviewRequest(BaseModel):
     category_id: int
-    attributes: dict[str, str]
+    attributes: dict[str, str] = {}
+    coding_attributes: Optional[dict[str, str]] = None
 
 
 class ItemPreviewResponse(BaseModel):
@@ -326,6 +329,11 @@ class WorkflowEdgeCreate(BaseModel):
     condition: dict[str, Any] = {}
 
 
+class WorkflowEdgeUpdate(BaseModel):
+    edge_type: Optional[str] = Field(default=None, pattern=r'^(forward|return)$')
+    condition: Optional[dict[str, Any]] = None
+
+
 class WorkflowEdgeResponse(BaseModel):
     id: int
     template_id: int
@@ -389,8 +397,10 @@ class TaskResponse(BaseModel):
     role_id: Optional[int] = None
     role_name: Optional[str] = None
     status: str
+    visible_attrs: list[str] = []
     editable_attrs: list[str] = []
     required_attrs: list[str] = []
+    locked_attrs: list[str] = []
     activated_at: Optional[datetime.datetime] = None
     completed_at: Optional[datetime.datetime] = None
 

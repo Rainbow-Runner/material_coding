@@ -43,6 +43,59 @@
         </div>
       </div>
 
+      <div v-if="item.code_generation_snapshot?.inputs" class="card" style="margin-bottom:16px">
+        <div class="card-header"><h3>编码生成快照</h3></div>
+        <div class="card-body">
+          <div class="detail-grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr));margin-bottom:16px">
+            <div class="detail-item">
+              <div class="label" style="font-size:11px">编码规则</div>
+              <div class="value">{{ item.code_generation_snapshot.rule?.name || '-' }}</div>
+            </div>
+            <div class="detail-item">
+              <div class="label" style="font-size:11px">生成时间</div>
+              <div class="value">{{ formatDate(item.code_generation_snapshot.generated_at) }}</div>
+            </div>
+            <div class="detail-item">
+              <div class="label" style="font-size:11px">规则物料大类</div>
+              <div class="value">{{ item.code_generation_snapshot.category?.code }} - {{ item.code_generation_snapshot.category?.name }}</div>
+            </div>
+            <div class="detail-item">
+              <div class="label" style="font-size:11px">码段数量</div>
+              <div class="value">{{ item.code_generation_snapshot.segments?.length || 0 }}</div>
+            </div>
+          </div>
+
+          <div class="table-wrap" style="margin-bottom:16px">
+            <table>
+              <thead><tr><th>输入字段</th><th>输入值</th></tr></thead>
+              <tbody>
+                <tr v-for="(val, key) in item.code_generation_snapshot.inputs" :key="key">
+                  <td><code>{{ key }}</code></td>
+                  <td>{{ val || '-' }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>顺序</th><th>码段</th><th>类型</th><th>来源字段</th><th>输入值</th><th>编码值</th><th>描述值</th></tr></thead>
+              <tbody>
+                <tr v-for="seg in item.code_generation_snapshot.segments || []" :key="seg.seq">
+                  <td>{{ seg.seq }}</td>
+                  <td>{{ seg.label || '-' }}</td>
+                  <td>{{ segmentTypeLabel(seg.segment_type) }}</td>
+                  <td><code>{{ seg.source_field || '-' }}</code></td>
+                  <td>{{ seg.input_value || '-' }}</td>
+                  <td style="font-family:monospace">{{ seg.code_value || '-' }}</td>
+                  <td>{{ seg.description_value || '-' }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
       <div class="card" style="margin-bottom:16px">
         <div class="card-header"><h3>业务属性</h3></div>
         <div class="card-body">
@@ -85,7 +138,7 @@
                     <span v-for="key in task.editable_attrs" :key="key" class="status-badge status-draft" style="margin-right:4px">{{ attrDisplayName(key) }}</span>
                   </td>
                   <td class="actions">
-                    <router-link v-if="task.status === 'active'" class="btn btn-sm btn-primary" :to="`/items/${item.id}/edit?task_id=${task.id}`">处理</router-link>
+                    <router-link v-if="task.status === 'active'" class="btn btn-sm btn-primary" :to="`/tasks/${task.id}/process`">处理</router-link>
                     <button v-if="task.status === 'active'" class="btn btn-sm btn-secondary" @click="returnTask(task)">退回</button>
                   </td>
                 </tr>
@@ -147,6 +200,14 @@ const statusLabels = {
 
 function attrDisplayName(key) {
   return propDefMap.value[key] || key
+}
+
+function segmentTypeLabel(type) {
+  return { fixed: '固定值', field: '用户输入', lookup: '选项映射', autonum: '自动流水' }[type] || type
+}
+
+function formatDate(value) {
+  return value ? value.slice(0, 19).replace('T', ' ') : '-'
 }
 
 async function fetchItem() {

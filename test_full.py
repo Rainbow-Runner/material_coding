@@ -17,7 +17,7 @@ def request(method, path, data=None, token=None, expect=200):
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(BASE + path, data=body, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with urllib.request.urlopen(req, timeout=30) as resp:
             raw = resp.read().decode()
             result = json.loads(raw) if raw else {}
             if resp.status != expect:
@@ -49,17 +49,26 @@ def main():
     project = login("proj1", "123456")
 
     category = next(c for c in request("GET", "/categories", token=admin) if c["code"] == "GF")
+    coding_attrs = {
+        "flange_type": "对焊法兰",
+        "dn": "40",
+        "pressure": "25",
+        "seal_face": "突面",
+        "material": "A350 LF2 CL.1",
+    }
+    preview = request("POST", "/items/preview-code", {
+        "category_id": category["id"],
+        "coding_attributes": coding_attrs,
+    }, token=admin)
+    assert preview["item_code"], preview
     item = request("POST", "/items", {
         "category_id": category["id"],
-        "attributes": {
-            "flange_type": "对焊法兰",
-            "dn": "40",
-            "pressure": "25",
-            "seal_face": "突面",
-            "material": "A350 LF2 CL.1",
-        },
+        "coding_attributes": coding_attrs,
     }, token=admin)
     assert item["status"] == "in_progress"
+    assert item["attributes"] == {}, item["attributes"]
+    assert item["code_generation_snapshot"]["inputs"] == coding_attrs
+    assert item["code_generation_snapshot"]["generated"]["item_code"] == item["item_code"]
     print(f"Created {item['item_code']} as item #{item['id']}")
 
     workflow = request("GET", f"/workflow/items/{item['id']}", token=admin)
@@ -73,8 +82,20 @@ def main():
     qc_task = active_task(workflow, "qc")
     warehouse_task = active_task(workflow, "warehouse")
     purchase_task = active_task(workflow, "purchase")
+    business_fields = {
+        "qc_inspection_result", "storage_location", "purchase_material",
+        "valuation_class", "project_code",
+    }
+    for task in [qc_task, warehouse_task, purchase_task]:
+        assert business_fields <= set(task["visible_attrs"]), task
+    assert "qc_inspection_result" in qc_task["editable_attrs"]
+    assert "purchase_material" not in qc_task["editable_attrs"]
+    assert "storage_location" in warehouse_task["editable_attrs"]
+    assert "qc_inspection_result" not in warehouse_task["editable_attrs"]
+    assert "purchase_material" in purchase_task["editable_attrs"]
+    assert "valuation_class" not in purchase_task["editable_attrs"]
 
-    request("PUT", f"/workflow/tasks/{qc_task['id']}/attributes", {"attributes": {"seal_face": "突面"}}, token=qc)
+    request("PUT", f"/workflow/tasks/{qc_task['id']}/attributes", {"attributes": {"qc_inspection_result": "OK"}}, token=qc)
     request("POST", f"/workflow/tasks/{qc_task['id']}/complete", {"comment": "qc ok"}, token=qc)
 
     request("PUT", f"/workflow/tasks/{warehouse_task['id']}/attributes", {"attributes": {"storage_location": "A01"}}, token=warehouse)
@@ -83,7 +104,7 @@ def main():
     finance_tasks = request("GET", "/tasks/my", token=finance)
     assert not any(t["item_id"] == item["id"] and t["node_key"] == "finance" for t in finance_tasks)
 
-    request("PUT", f"/workflow/tasks/{purchase_task['id']}/attributes", {"attributes": {"material": "A350 LF2 CL.1"}}, token=purchase)
+    request("PUT", f"/workflow/tasks/{purchase_task['id']}/attributes", {"attributes": {"purchase_material": "A350 LF2 CL.1"}}, token=purchase)
     request("POST", f"/workflow/tasks/{purchase_task['id']}/complete", {"comment": "purchase ok"}, token=purchase)
 
     finance_task = next(
@@ -91,7 +112,7 @@ def main():
         if t["item_id"] == item["id"] and t["node_key"] == "finance"
     )
     locked = request("PUT", f"/tasks/{finance_task['id']}/attributes", {
-        "attributes": {"material": "SHOULD_FAIL"},
+        "attributes": {"purchase_material": "SHOULD_FAIL"},
     }, token=finance, expect=403)
     print(f"Locked-field check: {locked['detail']}")
 
@@ -105,7 +126,7 @@ def main():
         t for t in request("GET", "/tasks/my", token=purchase)
         if t["item_id"] == item["id"] and t["node_key"] == "purchase"
     )
-    request("PUT", f"/workflow/tasks/{purchase_task['id']}/attributes", {"attributes": {"material": "A350 LF2 CL.1"}}, token=purchase)
+    request("PUT", f"/workflow/tasks/{purchase_task['id']}/attributes", {"attributes": {"purchase_material": "A350 LF2 CL.1"}}, token=purchase)
     request("POST", f"/workflow/tasks/{purchase_task['id']}/complete", {"comment": "purchase corrected"}, token=purchase)
     finance_task = next(
         t for t in request("GET", "/tasks/my", token=finance)
@@ -141,16 +162,19 @@ def main():
     restarted = request("POST", f"/items/{item['id']}/workflow/start", token=admin)
     assert restarted["item_id"] == item["id"]
     for key in [
-        "flange_type", "dn", "pressure", "seal_face",
-        "storage_location", "material", "valuation_class", "project_code",
+        "qc_inspection_result", "storage_location", "purchase_material",
+        "valuation_class", "project_code",
     ]:
         assert key in final["locked_attrs"], key
+    for key in coding_attrs:
+        assert key not in final["attributes"], key
+    assert final["code_generation_snapshot"]["inputs"] == coding_attrs
 
     batch = request("POST", "/items/batch", {
         "items": [
             {
                 "category_id": category["id"],
-                "attributes": {
+                "coding_attributes": {
                     "flange_type": "对焊法兰",
                     "dn": str(100 + i),
                     "pressure": "25",

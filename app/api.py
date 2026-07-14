@@ -1,7 +1,7 @@
 from typing import Optional
 import csv, io, re
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 from sqlalchemy import text
 from app.database import get_db
 from app.models import (
@@ -30,13 +30,13 @@ from app.schemas import (
     WorkflowTemplateCreate, WorkflowTemplateUpdate, WorkflowTemplateResponse,
     WorkflowNodeCreate, WorkflowNodeUpdate, WorkflowNodeResponse,
     WorkflowNodeFieldPermissionResponse,
-    WorkflowEdgeCreate, WorkflowEdgeResponse,
+    WorkflowEdgeCreate, WorkflowEdgeUpdate, WorkflowEdgeResponse,
     CategoryWorkflowBindingCreate, CategoryWorkflowBindingResponse,
     TaskResponse, WorkflowInstanceResponse, TaskAttributeUpdate,
     CompleteTaskAction, ReturnTaskAction,
 )
 from app.auth import hash_password, get_current_user, get_user_roles, get_user_role_ids
-from app.coding_engine import generate_item_code, preview_item_code, generate_description, preview_description, build_rule_snapshot
+from app.coding_engine import generate_item_code, preview_item_code, generate_description, preview_description, build_generation_snapshot
 from app.email_service import notify_task_assignment
 from app.workflow_engine import (
     complete_task,
@@ -71,6 +71,7 @@ def _item_to_response(item: Item, db: Session, user: Optional[User] = None) -> I
         creator_name=item.creator.display_name if item.creator else None,
         created_at=item.created_at,
         attributes=item.attributes or {},
+        code_generation_snapshot=item.code_generation_snapshot or {},
         editable_attrs=editable_attrs,
         locked_attrs=locked_attrs,
         history=[
@@ -125,13 +126,21 @@ def require_user_admin(user: User = Depends(get_current_user), db: Session = Dep
 
 
 def _task_to_response(task: ItemWorkflowTask) -> TaskResponse:
+    db = object_session(task)
+    locked = set(get_locked_attrs(task.item_id, db)) if db else set()
+    visible = []
     editable = []
     required = []
     for fp in task.node.field_permissions:
+        if fp.visible or fp.editable or fp.required:
+            visible.append(fp.attr_key)
         if fp.editable:
             editable.append(fp.attr_key)
         if fp.required:
             required.append(fp.attr_key)
+    visible = sorted(set(visible))
+    editable = sorted(set(editable) - locked)
+    required = sorted(set(required) - locked)
     return TaskResponse(
         id=task.id,
         item_id=task.item_id,
@@ -142,8 +151,10 @@ def _task_to_response(task: ItemWorkflowTask) -> TaskResponse:
         role_id=task.role_id,
         role_name=task.role.label if task.role else None,
         status=task.status,
+        visible_attrs=visible,
         editable_attrs=editable,
         required_attrs=required,
+        locked_attrs=sorted(locked.intersection(visible)),
         activated_at=task.activated_at,
         completed_at=task.completed_at,
     )
@@ -184,6 +195,15 @@ def _template_to_response(template: WorkflowTemplate) -> WorkflowTemplateRespons
     )
 
 
+def _get_coding_attr_keys(db: Session) -> set[str]:
+    rows = (
+        db.query(CodingRuleSegment.source_field, CodingRuleSegment.label)
+        .filter(CodingRuleSegment.segment_type.in_(["field", "lookup"]))
+        .all()
+    )
+    return {source_field or label for source_field, label in rows if source_field or label}
+
+
 def _record_history(
     db: Session, item_id: int, action: str, operator_id: int,
     from_status: str = None, to_status: str = None,
@@ -200,29 +220,37 @@ def _record_history(
 
 
 def _create_item_record(req: ItemCreate, user: User, db: Session) -> Item:
-    role_ids = get_user_role_ids(user, db)
-    editable = _get_editable_attrs(req.category_id, role_ids, "draft", db)
-    filtered_attrs = {}
-    for k, v in req.attributes.items():
-        if not editable or k in editable:
-            filtered_attrs[k] = v
+    coding_attrs = req.coding_attributes if req.coding_attributes is not None else req.attributes
+    coding_attrs = {k: v for k, v in (coding_attrs or {}).items() if v is not None and v != ""}
 
     try:
-        item_code = generate_item_code(req.category_id, filtered_attrs, db)
+        item_code = generate_item_code(req.category_id, coding_attrs, db)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
     try:
-        auto_desc = generate_description(req.category_id, filtered_attrs, db, lang="zh")
+        auto_desc = generate_description(req.category_id, coding_attrs, db, lang="zh")
     except ValueError:
         auto_desc = req.description or ""
     try:
-        auto_desc_en = generate_description(req.category_id, filtered_attrs, db, lang="en")
+        auto_desc_en = generate_description(req.category_id, coding_attrs, db, lang="en")
     except ValueError:
         auto_desc_en = req.description_en or ""
+    if req.description:
+        auto_desc = req.description
+    if req.description_en:
+        auto_desc_en = req.description_en
 
     seq_val = db.execute(text("SELECT nextval('item_internal_seq')")).scalar()
     internal_code = f"MC-{seq_val:010d}"
+    snapshot = build_generation_snapshot(
+        req.category_id,
+        coding_attrs,
+        db,
+        item_code=item_code,
+        description=auto_desc,
+        description_en=auto_desc_en,
+    )
     item = Item(
         item_code=item_code,
         internal_code=internal_code,
@@ -231,8 +259,8 @@ def _create_item_record(req: ItemCreate, user: User, db: Session) -> Item:
         description_en=auto_desc_en,
         status="draft",
         created_by=user.id,
-        attributes=filtered_attrs,
-        code_generation_snapshot=build_rule_snapshot(req.category_id, db),
+        attributes={},
+        code_generation_snapshot=snapshot,
     )
     db.add(item)
     db.flush()
@@ -604,10 +632,11 @@ def get_item(item_id: int, user: User = Depends(get_current_user), db: Session =
 @item_router.post("/preview-code")
 def preview_item_code_endpoint(req: ItemPreviewRequest, db: Session = Depends(get_db)):
     """预览编码和描述（不保存，不占用流水号）"""
+    attrs = req.coding_attributes if getattr(req, "coding_attributes", None) is not None else req.attributes
     try:
-        code = preview_item_code(req.category_id, req.attributes, db)
-        desc = preview_description(req.category_id, req.attributes, db, lang="zh")
-        desc_en = preview_description(req.category_id, req.attributes, db, lang="en")
+        code = preview_item_code(req.category_id, attrs, db)
+        desc = preview_description(req.category_id, attrs, db, lang="zh")
+        desc_en = preview_description(req.category_id, attrs, db, lang="en")
         return {"item_code": code, "description": desc, "description_en": desc_en}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -1045,7 +1074,7 @@ def update_workflow_node(
     if field_permissions is not None:
         db.query(WorkflowNodeFieldPermission).filter(WorkflowNodeFieldPermission.node_id == node.id).delete()
         for fp in field_permissions:
-            db.add(WorkflowNodeFieldPermission(node_id=node.id, **fp.model_dump()))
+            db.add(WorkflowNodeFieldPermission(node_id=node.id, **fp))
     db.commit()
     db.refresh(node)
     return _node_to_response(node)
@@ -1065,6 +1094,26 @@ def create_workflow_edge(
         raise HTTPException(status_code=400, detail="已发布流程不能直接修改")
     edge = WorkflowEdge(template_id=template_id, **req.model_dump())
     db.add(edge)
+    db.commit()
+    db.refresh(edge)
+    return edge
+
+
+@wf_router.put("/edges/{edge_id}", response_model=WorkflowEdgeResponse)
+def update_workflow_edge(
+    edge_id: int,
+    req: WorkflowEdgeUpdate,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_workflow_admin),
+):
+    edge = db.query(WorkflowEdge).filter(WorkflowEdge.id == edge_id).first()
+    if not edge:
+        raise HTTPException(status_code=404, detail="流程连线不存在")
+    if edge.template.status == "published":
+        raise HTTPException(status_code=400, detail="已发布流程不能直接修改")
+    data = req.model_dump(exclude_unset=True)
+    for key, value in data.items():
+        setattr(edge, key, value)
     db.commit()
     db.refresh(edge)
     return edge
@@ -1423,8 +1472,16 @@ def list_statuses():
 prop_router = APIRouter(prefix="/property-defs", tags=["属性定义"])
 
 @prop_router.get("", response_model=list[PropertyDefResponse])
-def list_property_defs(db: Session = Depends(get_db)):
-    defs = db.query(PropertyDef).order_by(PropertyDef.sort_order).all()
+def list_property_defs(
+    exclude_coding: bool = Query(False),
+    db: Session = Depends(get_db),
+):
+    q = db.query(PropertyDef)
+    if exclude_coding:
+        coding_keys = _get_coding_attr_keys(db)
+        if coding_keys:
+            q = q.filter(PropertyDef.column_name.notin_(coding_keys))
+    defs = q.order_by(PropertyDef.sort_order).all()
     return [PropertyDefResponse(
         id=d.id, column_name=d.column_name, display_name=d.display_name,
         role_id=d.role_id, role_name=d.role.label if d.role else None,

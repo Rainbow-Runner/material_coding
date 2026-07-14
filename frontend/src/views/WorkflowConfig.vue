@@ -108,6 +108,14 @@
                 @connect="handleConnect"
                 @edge-click="handleEdgeClick"
               >
+                <template #edge-bus="edgeProps">
+                  <path
+                    :id="edgeProps.id"
+                    class="vue-flow__edge-path workflow-bus-path edge-forward"
+                    :d="busEdgePath(edgeProps)"
+                    :marker-end="edgeProps.markerEnd"
+                  />
+                </template>
                 <template #node-workflow="{ data }">
                   <div class="workflow-node-body" :class="`node-${data.node.node_type}`">
                     <Handle
@@ -116,7 +124,7 @@
                       :key="handle.id"
                       :type="handle.type"
                       :position="handle.position"
-                      :class="['flow-handle', `handle-${handle.id}`]"
+                      :class="['flow-handle', `handle-${handle.type}`, `handle-${handle.id}`]"
                     />
                     <div class="node-title">{{ data.node.name }}</div>
                     <div class="node-meta">{{ nodeTypeLabel(data.node) }}</div>
@@ -167,6 +175,21 @@
                     <label>Y</label>
                     <input v-model.number="nodeForm.position_y" type="number" class="form-control" :disabled="readonly" />
                   </div>
+                </div>
+                <div v-if="nodeForm.node_type === 'task'" class="form-group">
+                  <label>驳回策略</label>
+                  <select v-model="nodeForm.reject_policy" class="form-control" :disabled="readonly">
+                    <option value="previous">退回上一节点</option>
+                    <option value="configured">退回指定节点</option>
+                    <option value="selectable">允许处理人选择</option>
+                  </select>
+                </div>
+                <div v-if="nodeForm.node_type === 'task' && nodeForm.reject_policy !== 'previous'" class="form-group">
+                  <label>默认驳回节点</label>
+                  <select v-model="nodeForm.default_reject_node_id" class="form-control" :disabled="readonly">
+                    <option value="">不指定</option>
+                    <option v-for="node in rejectTargetOptions" :key="node.id" :value="node.id">{{ node.name }}</option>
+                  </select>
                 </div>
                 <div class="form-group">
                   <label>执行角色</label>
@@ -244,12 +267,17 @@
             <div class="card-header"><h3>连线明细</h3></div>
             <div class="table-wrap">
               <table>
-                <thead><tr><th>来源</th><th>目标</th><th>类型</th><th></th></tr></thead>
+                <thead><tr><th>来源</th><th>目标</th><th>动作</th><th></th></tr></thead>
                 <tbody>
                   <tr v-for="edge in selected.edges" :key="edge.id" :class="{ selected: selectedEdge?.id === edge.id }">
                     <td>{{ nodeName(edge.from_node_id) }}</td>
                     <td>{{ nodeName(edge.to_node_id) }}</td>
-                    <td>{{ edge.edge_type }}</td>
+                    <td>
+                      <select class="form-control compact" :value="edge.edge_type" :disabled="readonly" @change="updateEdgeType(edge, $event.target.value)">
+                        <option value="forward">审批通过</option>
+                        <option value="return">驳回/退回</option>
+                      </select>
+                    </td>
                     <td class="actions">
                       <button class="btn btn-sm btn-danger" @click="deleteEdge(edge)" :disabled="readonly">删除</button>
                     </td>
@@ -292,9 +320,16 @@ const nodeForm = reactive({
   field_permissions: {},
   position_x: 0,
   position_y: 0,
+  reject_policy: 'previous',
+  default_reject_node_id: '',
 })
 const editingNodeId = ref(null)
 const readonly = computed(() => selected.value?.status === 'published')
+const rejectTargetOptions = computed(() => {
+  return (selected.value?.nodes || []).filter(node =>
+    node.node_type === 'task' && (!editingNodeId.value || node.id !== editingNodeId.value)
+  )
+})
 const { fitView } = useVueFlow()
 
 const flowNodes = computed(() => {
@@ -313,20 +348,26 @@ const flowNodes = computed(() => {
 })
 
 const flowEdges = computed(() => {
-  return (selected.value?.edges || []).map(edge => ({
-    id: String(edge.id),
-    source: String(edge.from_node_id),
-    target: String(edge.to_node_id),
-    sourceHandle: edgeSourceHandle(edge),
-    targetHandle: edgeTargetHandle(edge),
-    type: 'step',
-    label: edge.edge_type === 'return' ? '退回' : '',
-    animated: edge.edge_type === 'return',
-    markerEnd: { type: MarkerType.ArrowClosed },
-    class: `workflow-edge edge-${edge.edge_type}`,
-    pathOptions: { offset: edge.edge_type === 'return' ? 42 : 28 },
-    data: { edge },
-  }))
+  const edges = selected.value?.edges || []
+  const busGroups = groupedBusEdges(edges)
+  return edges.map(edge => {
+    const sourceHandle = edgeSourceHandle(edge)
+    const targetHandle = edgeTargetHandle(edge)
+    const bus = busGroups.get(edge.id)
+    return {
+      id: String(edge.id),
+      source: String(edge.from_node_id),
+      target: String(edge.to_node_id),
+      sourceHandle,
+      targetHandle,
+      type: bus ? 'bus' : 'step',
+      animated: edge.edge_type === 'return',
+      markerEnd: { type: MarkerType.ArrowClosed },
+      class: `workflow-edge edge-${edge.edge_type}`,
+      pathOptions: { offset: edge.edge_type === 'return' ? 42 : 28 },
+      data: { edge, bus },
+    }
+  })
 })
 
 async function fetchAll(selectId = null) {
@@ -334,7 +375,7 @@ async function fetchAll(selectId = null) {
   const [tplRes, roleRes, propRes, catRes] = await Promise.all([
     api.get('/workflow/templates'),
     api.get('/roles'),
-    api.get('/property-defs'),
+    api.get('/property-defs', { params: { exclude_coding: true } }),
     api.get('/categories'),
   ])
   templates.value = tplRes.data || []
@@ -396,6 +437,8 @@ function resetNodeForm() {
   nodeForm.field_permissions = {}
   nodeForm.position_x = nextNodePosition().x
   nodeForm.position_y = nextNodePosition().y
+  nodeForm.reject_policy = 'previous'
+  nodeForm.default_reject_node_id = ''
   editingNodeId.value = null
 }
 
@@ -422,6 +465,13 @@ function nodePayload() {
     field_permissions: nodeForm.node_type === 'task' ? field_permissions : [],
     position_x: Number(nodeForm.position_x || 0),
     position_y: Number(nodeForm.position_y || 0),
+    config: nodeForm.node_type === 'task'
+      ? {
+          reject_policy: nodeForm.reject_policy || 'previous',
+          default_reject_node_id: nodeForm.default_reject_node_id ? Number(nodeForm.default_reject_node_id) : null,
+          allow_select_reject_target: nodeForm.reject_policy === 'selectable',
+        }
+      : {},
   }
 }
 
@@ -461,6 +511,7 @@ async function createNodeFromCanvas() {
     field_permissions: [],
     position_x: pos.x,
     position_y: pos.y,
+    config: type === 'task' ? { reject_policy: 'previous', default_reject_node_id: null, allow_select_reject_target: false } : {},
   }
   try {
     const res = await api.post(`/workflow/templates/${selected.value.id}/nodes`, payload)
@@ -490,6 +541,8 @@ function editNode(node) {
   }
   nodeForm.position_x = node.position_x || 0
   nodeForm.position_y = node.position_y || 0
+  nodeForm.reject_policy = node.config?.reject_policy || 'previous'
+  nodeForm.default_reject_node_id = node.config?.default_reject_node_id || ''
 }
 
 function toggleRole(roleId) {
@@ -552,22 +605,35 @@ async function handleConnect(connection) {
     alert('不能连接到自身')
     return
   }
+  const edgeType = connection.sourceHandle?.startsWith('out-left') ? 'return' : 'forward'
   const exists = selected.value.edges.some(edge =>
     String(edge.from_node_id) === String(connection.source) &&
     String(edge.to_node_id) === String(connection.target) &&
-    edge.edge_type === 'forward'
+    edge.edge_type === edgeType
   )
   if (exists) return
   try {
     await api.post(`/workflow/templates/${selected.value.id}/edges`, {
       from_node_id: Number(connection.source),
       to_node_id: Number(connection.target),
-      edge_type: 'forward',
+      edge_type: edgeType,
       condition: {},
     })
     await fetchAll(selected.value.id)
   } catch (err) {
     alert(`新增连线失败：${requestError(err)}`)
+  }
+}
+
+async function updateEdgeType(edge, edgeType) {
+  try {
+    await api.put(`/workflow/edges/${edge.id}`, {
+      edge_type: edgeType,
+      condition: edge.condition || {},
+    })
+    await fetchAll(selected.value.id)
+  } catch (err) {
+    alert(`更新连线失败：${requestError(err)}`)
   }
 }
 
@@ -708,15 +774,13 @@ function nodeHandles(node) {
   const add = (id, type, position) => handles.push({ id, type, position })
   if (node.node_type !== 'start') {
     add('in-left', 'target', Position.Left)
-  }
-  if (!['start', 'end'].includes(node.node_type)) {
+    add('in-right', 'target', Position.Right)
     add('in-top', 'target', Position.Top)
     add('in-bottom', 'target', Position.Bottom)
   }
   if (node.node_type !== 'end') {
+    add('out-left', 'source', Position.Left)
     add('out-right', 'source', Position.Right)
-  }
-  if (!['start', 'end'].includes(node.node_type)) {
     add('out-top', 'source', Position.Top)
     add('out-bottom', 'source', Position.Bottom)
   }
@@ -726,33 +790,75 @@ function nodeHandles(node) {
 function edgeSourceHandle(edge) {
   const from = selected.value?.nodes?.find(n => n.id === edge.from_node_id)
   const to = selected.value?.nodes?.find(n => n.id === edge.to_node_id)
-  if (edge.edge_type === 'return') {
-    return shouldRouteAbove(from, to) ? 'out-top' : 'out-bottom'
-  }
-  if (from?.node_type === 'parallel_split') {
-    return isTargetBelow(from, to) ? 'out-bottom' : 'out-right'
-  }
-  return 'out-right'
+  return `out-${connectionSide(from, to)}`
 }
 
 function edgeTargetHandle(edge) {
   const from = selected.value?.nodes?.find(n => n.id === edge.from_node_id)
   const to = selected.value?.nodes?.find(n => n.id === edge.to_node_id)
-  if (edge.edge_type === 'return') {
-    return shouldRouteAbove(from, to) ? 'in-top' : 'in-bottom'
-  }
-  if (to?.node_type === 'parallel_join') {
-    return isTargetBelow(from, to) ? 'in-top' : 'in-left'
-  }
-  return 'in-left'
+  return `in-${oppositeSide(connectionSide(from, to))}`
 }
 
-function isTargetBelow(from, to) {
-  return Number(to?.position_y || 0) > Number(from?.position_y || 0) + 40
+function groupedBusEdges(edges) {
+  const nodes = selected.value?.nodes || []
+  const nodeMap = new Map(nodes.map(node => [node.id, node]))
+  const groups = new Map()
+  for (const edge of edges) {
+    if (edge.edge_type !== 'forward') continue
+    const from = nodeMap.get(edge.from_node_id)
+    const to = nodeMap.get(edge.to_node_id)
+    if (connectionSide(from, to) !== 'right') continue
+    if (!groups.has(edge.from_node_id)) groups.set(edge.from_node_id, [])
+    groups.get(edge.from_node_id).push(edge)
+  }
+  const busMap = new Map()
+  let groupIndex = 0
+  for (const [, group] of groups) {
+    if (group.length < 2) continue
+    const sorted = [...group].sort((a, b) => {
+      const ay = Number(nodeMap.get(a.to_node_id)?.position_y || 0)
+      const by = Number(nodeMap.get(b.to_node_id)?.position_y || 0)
+      return ay - by
+    })
+    const from = nodeMap.get(sorted[0].from_node_id)
+    const sourceRight = Number(from?.position_x || 0) + nodeVisualWidth(from)
+    const leftMostTarget = Math.min(...sorted.map(edge => Number(nodeMap.get(edge.to_node_id)?.position_x || sourceRight + 180)))
+    const preferredBusX = sourceRight + 58 + groupIndex * 18
+    const busX = Math.max(sourceRight + 24, Math.min(preferredBusX, leftMostTarget - 36))
+    for (const edge of sorted) {
+      busMap.set(edge.id, { busX })
+    }
+    groupIndex += 1
+  }
+  return busMap
 }
 
-function shouldRouteAbove(from, to) {
-  return Number(to?.position_y || 0) <= Number(from?.position_y || 0)
+function nodeVisualWidth(node) {
+  if (!node) return 154
+  if (node.node_type === 'start' || node.node_type === 'end') return 118
+  if (node.node_type === 'parallel_split' || node.node_type === 'parallel_join') return 128
+  return 154
+}
+
+function busEdgePath(edgeProps) {
+  const sourceX = Number(edgeProps.sourceX || 0)
+  const sourceY = Number(edgeProps.sourceY || 0)
+  const targetX = Number(edgeProps.targetX || 0)
+  const targetY = Number(edgeProps.targetY || 0)
+  const busX = Number(edgeProps.data?.bus?.busX || Math.max(sourceX + 56, Math.min(sourceX + 120, targetX - 36)))
+  return `M ${sourceX},${sourceY} L ${busX},${sourceY} L ${busX},${targetY} L ${targetX},${targetY}`
+}
+
+function connectionSide(from, to) {
+  if (!from || !to) return 'right'
+  const dx = Number(to.position_x || 0) - Number(from.position_x || 0)
+  const dy = Number(to.position_y || 0) - Number(from.position_y || 0)
+  if (Math.abs(dx) >= Math.abs(dy)) return dx >= 0 ? 'right' : 'left'
+  return dy >= 0 ? 'bottom' : 'top'
+}
+
+function oppositeSide(side) {
+  return { left: 'right', right: 'left', top: 'bottom', bottom: 'top' }[side] || 'left'
 }
 
 function requestError(err) {
@@ -955,36 +1061,57 @@ tr.selected td { background:var(--primary-light); }
   border-color:#e6c36a;
 }
 :deep(.flow-handle) {
-  width:9px;
-  height:9px;
-  border:2px solid #fff;
-  background:#6c7278;
-  box-shadow:0 0 0 1px rgba(76,81,87,.2);
+  width:14px;
+  height:14px;
+  border:1px solid rgba(36,144,239,.35);
+  background:rgba(36,144,239,.08);
+  box-shadow:none;
+  opacity:0;
+  transition:opacity .12s, background .12s, border-color .12s;
+}
+:deep(.handle-source) {
+  z-index:3;
+}
+:deep(.handle-target) {
+  z-index:2;
+  background:transparent;
+  border-color:transparent;
+}
+:deep(.workflow-node-body:hover .handle-source),
+:deep(.workflow-node.selected .handle-source) {
+  opacity:1;
+}
+:deep(.workflow-node-body:hover .handle-target),
+:deep(.workflow-node.selected .handle-target) {
+  opacity:.35;
 }
 :deep(.flow-handle:hover) {
+  opacity:1;
   background:var(--primary);
+  border-color:#fff;
+}
+:deep(.handle-in-left),
+:deep(.handle-out-left) {
+  left:-7px;
+  top:50%;
 }
 :deep(.handle-out-right) {
-  right:-5px;
+  right:-7px;
+  top:50%;
 }
-:deep(.handle-in-left) {
-  left:-5px;
+:deep(.handle-in-right) {
+  right:-7px;
+  top:50%;
 }
-:deep(.handle-in-top) {
-  top:-5px;
-  left:42%;
-}
+:deep(.handle-in-top),
 :deep(.handle-out-top) {
-  top:-5px;
-  left:58%;
+  top:-7px;
+  left:50%;
 }
-:deep(.handle-in-bottom) {
-  bottom:-5px;
-  left:42%;
-}
+:deep(.handle-in-bottom),
 :deep(.handle-out-bottom) {
-  bottom:-5px;
-  left:58%;
+  bottom:-7px;
+  left:50%;
 }
 :deep(.vue-flow__connection-path) {
   stroke:var(--primary);

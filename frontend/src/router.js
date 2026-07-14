@@ -5,6 +5,7 @@ const routes = [
   { path: '/login', component: () => import('./views/Login.vue') },
   { path: '/', component: () => import('./views/Dashboard.vue'), meta: { title: '首页' } },
   { path: '/tasks', component: () => import('./views/TaskInbox.vue'), meta: { title: '我的待办' } },
+  { path: '/tasks/:taskId/process', component: () => import('./views/TaskProcess.vue'), meta: { title: '处理业务属性' } },
   { path: '/items', component: () => import('./views/ItemSearch.vue'), meta: { title: '物料查询' } },
   { path: '/items/new', component: () => import('./views/ItemForm.vue'), meta: { title: '新建物料' } },
   { path: '/items/batch', component: () => import('./views/BatchItemCreate.vue'), meta: { title: '批量生成物料' } },

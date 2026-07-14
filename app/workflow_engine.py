@@ -308,6 +308,19 @@ def get_return_targets(task_id: int, user: User, db: Session) -> list[ItemWorkfl
 
 
 def _return_target_node_ids(task: ItemWorkflowTask, db: Session) -> list[int]:
+    config = task.node.config or {}
+    explicit = db.query(WorkflowEdge).filter(
+        WorkflowEdge.template_id == task.instance.template_id,
+        WorkflowEdge.from_node_id == task.node_id,
+        WorkflowEdge.edge_type == "return",
+    ).all()
+    explicit_ids = [edge.to_node_id for edge in explicit]
+    default_node_id = config.get("default_reject_node_id")
+    if default_node_id:
+        explicit_ids = [int(default_node_id), *explicit_ids]
+    if explicit_ids:
+        return sorted(set(explicit_ids), key=explicit_ids.index)
+
     incoming = db.query(WorkflowEdge).filter(
         WorkflowEdge.template_id == task.instance.template_id,
         WorkflowEdge.to_node_id == task.node_id,
@@ -361,10 +374,11 @@ def return_task(task_id: int, target_task_id: int, user: User, db: Session, reas
     }, synchronize_session=False)
     target.completed_at = None
 
-    for fp in target.node.field_permissions:
+    target_editable_fields = [fp.attr_key for fp in target.node.field_permissions if fp.editable]
+    for attr_key in target_editable_fields:
         db.query(ItemFieldLock).filter(
             ItemFieldLock.item_id == target.item_id,
-            ItemFieldLock.attr_key == fp.attr_key,
+            ItemFieldLock.attr_key == attr_key,
             ItemFieldLock.active == True,
         ).update({
             "active": False,
@@ -373,8 +387,8 @@ def return_task(task_id: int, target_task_id: int, user: User, db: Session, reas
 
     item = task.item
     locked = dict(item.locked_fields or {})
-    for fp in target.node.field_permissions:
-        locked.pop(fp.attr_key, None)
+    for attr_key in target_editable_fields:
+        locked.pop(attr_key, None)
     item.locked_fields = locked
     item.status = "returned"
     task.instance.status = "returned"

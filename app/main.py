@@ -326,6 +326,28 @@ def seed_demo_data():
                             db.add(FieldPermission(attr_key=col, role_id=role_id, required=False, category_id=None))
             logger.info("PropertyDef 初始化完成: %d 个属性", len(headers))
 
+        demo_props = [
+            ("storage_location", "仓储库位", "warehouse", 1000),
+            ("purchase_material", "采购确认材料", "purchase", 1010),
+            ("qc_inspection_result", "质检结果", "qc", 1020),
+            ("valuation_class", "评估类", "finance", 1030),
+            ("project_code", "项目号", "project", 1040),
+        ]
+        for col, label, role_name, sort_order in demo_props:
+            if not db.query(PropertyDef).filter(PropertyDef.column_name == col).first():
+                db.add(PropertyDef(
+                    column_name=col,
+                    display_name=label,
+                    role_id=roles[role_name].id,
+                    sort_order=sort_order,
+                    data_type="text",
+                ))
+
+        coding_fields = {"flange_type", "dn", "pressure", "seal_face", "material"}
+        db.query(WorkflowNodeFieldPermission).filter(
+            WorkflowNodeFieldPermission.attr_key.in_(coding_fields)
+        ).delete(synchronize_session=False)
+
         # ── 工作流流转规则 (幂等) ──
         wf_data = [
             ("draft",              "engineering_done",        "engineering"),
@@ -392,12 +414,12 @@ def seed_demo_data():
             n_start = add_node("start", "开始", "start", x=0, y=0)
             n_engineering = add_node(
                 "engineering", "工程属性确认", "task",
-                ["engineering"], ["flange_type", "dn", "pressure"], x=180, y=0,
+                ["engineering"], [], x=180, y=0,
             )
             n_split = add_node("parallel_attributes", "并行属性处理", "parallel_split", x=360, y=0)
-            n_qc = add_node("qc", "质检属性确认", "task", ["qc"], ["seal_face"], x=540, y=-120)
+            n_qc = add_node("qc", "质检属性确认", "task", ["qc"], ["qc_inspection_result"], x=540, y=-120)
             n_warehouse = add_node("warehouse", "仓储属性确认", "task", ["warehouse"], ["storage_location"], x=540, y=0)
-            n_purchase = add_node("purchase", "采购属性确认", "task", ["purchase"], ["material"], x=540, y=120)
+            n_purchase = add_node("purchase", "采购属性确认", "task", ["purchase"], ["purchase_material"], x=540, y=120)
             n_finance = add_node("finance", "财务属性确认", "task", ["finance"], ["valuation_class"], x=720, y=120)
             n_join = add_node("join_attributes", "属性汇聚", "parallel_join", completion_policy="all", x=900, y=0)
             n_project = add_node("project", "项目批准", "task", ["project"], ["project_code"], x=1080, y=0)
@@ -422,6 +444,52 @@ def seed_demo_data():
                     to_node_id=to_node.id,
                     edge_type="forward",
                 ))
+        if default_template:
+            default_node_fields = {
+                "qc": ["qc_inspection_result"],
+                "warehouse": ["storage_location"],
+                "purchase": ["purchase_material"],
+                "finance": ["valuation_class"],
+                "project": ["project_code"],
+            }
+            business_props = (
+                db.query(PropertyDef)
+                .filter(~PropertyDef.column_name.in_(coding_fields))
+                .order_by(PropertyDef.sort_order)
+                .all()
+            )
+            published_templates = db.query(WorkflowTemplate).filter(WorkflowTemplate.status == "published").all()
+            for template in published_templates:
+                nodes = db.query(WorkflowNode).filter(
+                    WorkflowNode.template_id == template.id,
+                    WorkflowNode.node_type == "task",
+                ).all()
+                for node in nodes:
+                    node_role_ids = {role.role_id for role in node.roles}
+                    required_fields = set(default_node_fields.get(node.node_key, []))
+                    for prop in business_props:
+                        field = prop.column_name
+                        can_edit = bool(prop.role_id and prop.role_id in node_role_ids)
+                        is_required = field in required_fields
+                        lock_on_complete = can_edit
+                        exists_perm = db.query(WorkflowNodeFieldPermission).filter(
+                            WorkflowNodeFieldPermission.node_id == node.id,
+                            WorkflowNodeFieldPermission.attr_key == field,
+                        ).first()
+                        if exists_perm:
+                            exists_perm.visible = True
+                            exists_perm.editable = can_edit
+                            exists_perm.required = is_required
+                            exists_perm.lock_on_complete = lock_on_complete
+                        else:
+                            db.add(WorkflowNodeFieldPermission(
+                                node_id=node.id,
+                                attr_key=field,
+                                visible=True,
+                                editable=can_edit,
+                                required=is_required,
+                                lock_on_complete=lock_on_complete,
+                            ))
 
         existing_binding = db.query(CategoryWorkflowBinding).filter(
             CategoryWorkflowBinding.category_id == cat.id,

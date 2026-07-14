@@ -21,13 +21,13 @@
               <td>{{ task.role_name }}</td>
               <td>
                 <span v-for="key in task.editable_attrs" :key="key" class="status-badge status-draft" style="margin-right:4px">
-                  {{ key }}
+                  {{ attrLabel(key) }}
                 </span>
               </td>
               <td>{{ task.activated_at?.slice(0,16).replace('T',' ') }}</td>
               <td class="actions">
                 <router-link class="btn btn-sm btn-secondary" :to="`/items/${task.item_id}`">查看</router-link>
-                <router-link class="btn btn-sm btn-primary" :to="`/items/${task.item_id}/edit?task_id=${task.id}`">处理</router-link>
+                <router-link class="btn btn-sm btn-primary" :to="`/tasks/${task.id}/process`">处理</router-link>
               </td>
             </tr>
           </tbody>
@@ -43,10 +43,20 @@ import api from '../api.js'
 
 const tasks = ref([])
 const loading = ref(true)
+const propDefMap = ref({})
+
+function attrLabel(key) {
+  return propDefMap.value[key] || key
+}
 
 onMounted(async () => {
   try {
-    tasks.value = (await api.get('/workflow/tasks/my')).data || []
+    const [taskRes, propRes] = await Promise.all([
+      api.get('/workflow/tasks/my'),
+      api.get('/property-defs', { params: { exclude_coding: true } }),
+    ])
+    tasks.value = taskRes.data || []
+    propDefMap.value = Object.fromEntries((propRes.data || []).map(pd => [pd.column_name, pd.display_name]))
   } finally {
     loading.value = false
   }
